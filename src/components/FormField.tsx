@@ -17,7 +17,7 @@ interface FormFieldProps {
 export function FormField({ label, aside, hint, className, children }: FormFieldProps): React.JSX.Element {
   const id = useId();
   return (
-    <div className={cn('grid gap-2', className)}>
+    <div className={cn('grid min-w-0 grid-cols-[minmax(0,1fr)] gap-2', className)}>
       <div className="flex min-h-4 flex-wrap items-center justify-between gap-x-2 gap-y-1">
         <Label htmlFor={id}>{label}</Label>
         {aside}

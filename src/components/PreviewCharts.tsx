@@ -208,7 +208,7 @@ export function PreviewCharts({
           Biểu đồ
         </CardTitle>
       </CardHeader>
-      <CardContent className="grid gap-3">
+      <CardContent className="grid grid-cols-[minmax(0,1fr)] gap-3">
         <div className="flex flex-wrap items-center gap-2">
           <Badge variant="secondary">
             Leo dốc: <strong className="tabular-nums">{gain.toFixed(0)} m</strong>

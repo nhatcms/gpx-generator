@@ -220,7 +220,7 @@ export function ActivityForm({
         </CardTitle>
       </CardHeader>
 
-      <CardContent className="grid gap-4">
+      <CardContent className="grid grid-cols-[minmax(0,1fr)] gap-4">
         <FormField label="Loại hoạt động">
           {(id) => (
             <Select value={params.mode} onValueChange={(v) => handleMode(v as ActivityMode)}>
@@ -274,7 +274,7 @@ export function ActivityForm({
                   type="button"
                   variant="link"
                   size="sm"
-                  className="h-auto justify-start p-0 text-xs"
+                  className="h-auto justify-start p-0 text-left text-xs whitespace-normal"
                   onClick={() => onChange({ targetDistance: routeDistance })}
                 >
                   <MapIcon className="size-3.5" aria-hidden="true" />

@@ -144,7 +144,7 @@ export function PlacePicker({ mode, onRegionFocus, onPick, onRedraw, busy }: Pla
           <MapPinIcon className="text-primary size-5" aria-hidden="true" />
           Chọn địa điểm
         </CardTitle>      </CardHeader>
-      <CardContent className="grid gap-4">
+      <CardContent className="grid grid-cols-[minmax(0,1fr)] gap-4">
         <SearchSelect
           label="Khu vực"
           options={REGION_OPTIONS}
@@ -155,7 +155,7 @@ export function PlacePicker({ mode, onRegionFocus, onPick, onRedraw, busy }: Pla
         />
 
         {regionId !== null && (
-          <div className="grid gap-2">
+          <div className="grid min-w-0 grid-cols-[minmax(0,1fr)] gap-2">
             <SearchSelect
               label="Nơi chạy bộ, đạp xe trong khu vực"
               options={parkOptions}
@@ -199,7 +199,7 @@ export function PlacePicker({ mode, onRegionFocus, onPick, onRedraw, busy }: Pla
                 type="button"
                 variant="secondary"
                 size="sm"
-                className="w-full"
+                className="h-auto min-h-8 w-full py-1.5 whitespace-normal"
                 disabled={busy}
                 onClick={onRedraw}
               >

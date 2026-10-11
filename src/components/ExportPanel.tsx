@@ -114,7 +114,7 @@ export function ExportPanel({
         <CardDescription>Đo lại từ đúng file GPX sẽ tải xuống.</CardDescription>
       </CardHeader>
 
-      <CardContent className="grid gap-4">
+      <CardContent className="grid grid-cols-[minmax(0,1fr)] gap-4">
         <Table>
           <TableBody>
             {rows.map((row) => (
