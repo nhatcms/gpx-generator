@@ -1,6 +1,7 @@
 import type { ActivityMode, GeoPoint } from '../../core/types';
 import { createRng } from '../../core/models/random';
 import { planParkLoop, type ParkLoopStyle, type ParkOutline } from '../../core/park-loop';
+import { snapWaypointsToPath } from '../../core/route';
 import type { CacheStore } from '../cache';
 import { routeWithCache } from './index';
 import { RoutingError, type RoutingProvider } from './types';
@@ -74,6 +75,7 @@ export async function planParkRoute(
       createRng(Math.imul(req.seed, 0x9e3779b1) >>> 0),
     );
     let lapDistance: number;
+    let geometry: GeoPoint[];
     try {
       const response = await routeWithCache(
         provider,
@@ -81,6 +83,7 @@ export async function planParkRoute(
         cache,
       );
       lapDistance = response.distance;
+      geometry = response.geometry;
     } catch (err) {
       if (err instanceof RoutingError && SNAP_ERROR_CODES.has(err.code)) {
         lastError = err;
@@ -117,7 +120,8 @@ export async function planParkRoute(
           'ngắn hơn quãng đường bạn nhập.',
       );
     }
-    return { waypoints: plan.waypoints, lapDistance, laps, warnings };
+    // Điểm lùi khỏi mép có thể nằm trên bãi cỏ, mặt nước: dời về chỗ tuyến đi qua.
+    return { waypoints: snapWaypointsToPath(geometry, plan.waypoints), lapDistance, laps, warnings };
   }
 
   throw new RoutingError(

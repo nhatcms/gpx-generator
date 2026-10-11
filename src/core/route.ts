@@ -1,4 +1,5 @@
-import type { RoutePoint } from './types';
+import type { GeoPoint, RoutePoint } from './types';
+import { haversine, toLocalMeters } from './geo';
 
 /**
  * Chia đều tuyến sao cho không đoạn nào dài hơn `step` mét.
@@ -115,5 +116,113 @@ export function repeatRoute(route: readonly RoutePoint[], laps: number): RoutePo
       out.push({ ...p, distance: p.distance + lap * lapLength });
     }
   }
+  return out;
+}
+
+/** Điểm nội suy trên tuyến tại quãng đường `d` (kẹp về hai đầu). */
+export function pointAtDistance(
+  route: readonly RoutePoint[],
+  d: number,
+  distances: readonly number[] = route.map((p) => p.distance),
+): RoutePoint {
+  const i = indexAtDistance(distances, d);
+  const a = route[i]!;
+  const b = route[Math.min(route.length - 1, i + 1)]!;
+  const span = b.distance - a.distance;
+  const t = span > 0 ? Math.min(1, Math.max(0, (d - a.distance) / span)) : 0;
+  return { lat: a.lat + (b.lat - a.lat) * t, lon: a.lon + (b.lon - a.lon) * t, distance: d };
+}
+
+export interface RouteCoverage {
+  /** Phần của một vòng tuyến có chạy qua — bản đồ vẽ đậm. */
+  covered: RoutePoint[];
+  /** Phần sau điểm về đích, không chạy tới — bản đồ vẽ mờ. Rỗng khi chạy hết. */
+  uncovered: RoutePoint[];
+  /** Điểm về đích. */
+  finish: RoutePoint;
+  /** Về đích ở vòng thứ mấy, từ 1. */
+  finishLap: number;
+  /** Quãng đường tại điểm về đích, mét — nhỏ hơn mục tiêu khi tuyến quá ngắn. */
+  finishDistance: number;
+}
+
+/**
+ * Buổi chạy phủ tới đâu trên tuyến: chuỗi sinh dừng đúng ở `target` mét (cắt
+ * bớt tuyến dài, dừng giữa vòng cuối), nên bản đồ cũng phải thấy điểm dừng đó
+ * — đổi số km thì điểm về đích dịch theo, tuyến không vẽ lại.
+ *
+ * `route` là **một** vòng; vòng khép kín thì lặp `laps` lần. Chạy quá một vòng
+ * thì cả vòng đều có đi qua, chỉ điểm về đích nằm giữa vòng cuối.
+ */
+export function routeCoverage(
+  route: readonly RoutePoint[],
+  target: number,
+  laps: number,
+): RouteCoverage | null {
+  const last = route[route.length - 1];
+  if (route.length < 2 || !last || !(last.distance > 0) || !(target > 0)) return null;
+
+  const lapLength = last.distance;
+  const lapCount = isClosedLoop(route) ? Math.max(1, Math.floor(laps)) : 1;
+  const finishDistance = Math.min(target, lapLength * lapCount);
+  // Về đích đúng cuối vòng thì tính là vòng đó, không phải đầu vòng sau.
+  const finishLap = Math.max(1, Math.ceil(finishDistance / lapLength - 1e-9));
+  const offset = finishDistance - (finishLap - 1) * lapLength;
+
+  const distances = route.map((p) => p.distance);
+  const finish = pointAtDistance(route, offset, distances);
+  if (finishLap > 1 || offset >= lapLength) {
+    return { covered: [...route], uncovered: [], finish, finishLap, finishDistance };
+  }
+
+  const i = indexAtDistance(distances, offset);
+  return {
+    covered: [...route.slice(0, i + 1), finish],
+    uncovered: [finish, ...route.slice(i + 1)],
+    finish,
+    finishLap,
+    finishDistance,
+  };
+}
+
+/** Waypoint đã nằm sát tuyến dưới mức này thì giữ nguyên toạ độ, mét. */
+const SNAP_KEEP_M = 1;
+/** Hai lượt đi qua gần ngang nhau thì lấy lượt sớm hơn, mét. */
+const SNAP_TIE_M = 5;
+
+/**
+ * Dời waypoint về đúng chỗ tuyến đã tìm đi qua.
+ *
+ * Bộ tự vẽ đặt waypoint theo hình học (vòng tròn quanh tâm, dọc mép hồ) nên
+ * điểm có thể rơi xuống hồ hay vào giữa khối nhà: engine vẫn kéo tuyến về
+ * đường gần nhất, nhưng marker thì nằm lại ở toạ độ gốc — giữa hồ. Mỗi
+ * waypoint chiếu lên phần tuyến từ chỗ waypoint trước trở đi (tuyến vòng,
+ * tuyến đi–về đi qua một chỗ hai lần). Vòng khép kín thì vẫn khép.
+ */
+export function snapWaypointsToPath(path: readonly GeoPoint[], waypoints: readonly GeoPoint[]): GeoPoint[] {
+  if (path.length < 2) return [...waypoints];
+  const first = waypoints[0];
+  const last = waypoints[waypoints.length - 1];
+  const closed = waypoints.length >= 3 && first !== undefined && last !== undefined && haversine(first, last) < 1;
+
+  let fromSegment = 0;
+  const out = waypoints.map((wp) => {
+    let best = { offset: Number.POSITIVE_INFINITY, segment: fromSegment, point: wp };
+    for (let i = fromSegment; i < path.length - 1; i += 1) {
+      const a = path[i]!;
+      const b = path[i + 1]!;
+      const p = toLocalMeters(wp, a);
+      const d = toLocalMeters(b, a);
+      const lengthSq = d.x * d.x + d.y * d.y;
+      const t = lengthSq > 0 ? Math.max(0, Math.min(1, (p.x * d.x + p.y * d.y) / lengthSq)) : 0;
+      const offset = Math.hypot(p.x - t * d.x, p.y - t * d.y);
+      if (offset < best.offset - SNAP_TIE_M || (offset < best.offset && i - best.segment <= 1)) {
+        best = { offset, segment: i, point: { lat: a.lat + (b.lat - a.lat) * t, lon: a.lon + (b.lon - a.lon) * t } };
+      }
+    }
+    fromSegment = best.segment;
+    return best.offset < SNAP_KEEP_M ? { lat: wp.lat, lon: wp.lon } : best.point;
+  });
+  if (closed) out[out.length - 1] = { ...out[0]! };
   return out;
 }

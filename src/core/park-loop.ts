@@ -50,7 +50,7 @@ export interface ParkLoopOptions {
    * `outside`: chạy vòng phía ngoài — quanh bờ hồ, quanh sân vận động. Điểm
    * lùi ra ngoài ranh giới và chỉ có kiểu bám mép (không cắt ngang hồ được).
    */
-  side?: 'inside' | 'outside';
+  side?: 'inside' | 'outside' | undefined;
   /** Khoảng cách mong muốn giữa hai điểm trung gian, mét. */
   spacing?: number;
   /** Điểm xuất phát người dùng đã chấm; gần công viên thì dùng nó thay cổng. */
@@ -162,6 +162,98 @@ function pointAlong(ring: readonly Local[], cumulative: readonly number[], along
   return { p: ring[0]!, tx: 1, ty: 0 };
 }
 
+/** Hình học ranh giới trong hệ mét cục bộ, dùng chung cho dựng vòng và bám mép. */
+interface PreparedOutline {
+  proj: ReturnType<typeof projector>;
+  ring: Local[];
+  cumulative: number[];
+  perimeter: number;
+  /** Dấu pháp tuyến "đi vào": vào trong ranh giới, hoặc ra ngoài khi chạy quanh bờ hồ. */
+  inwardSign: number;
+  /** Điểm dùng được: đúng phía ranh giới, không dưới nước. */
+  usable: (p: Local) => boolean;
+}
+
+function prepareOutline(outline: ParkOutline, side: 'inside' | 'outside' | undefined): PreparedOutline | null {
+  const ringGeo = closedRing(outline.ring);
+  if (ringGeo.length < 4) return null;
+  const proj = projector(ringGeo[0]!);
+  const ring = ringGeo.map(proj.to);
+  const cumulative = [0];
+  for (let i = 1; i < ring.length; i += 1) {
+    cumulative.push(cumulative[i - 1]! + Math.hypot(ring[i]!.x - ring[i - 1]!.x, ring[i]!.y - ring[i - 1]!.y));
+  }
+  // Pháp tuyến hướng vào trong: ranh giới ngược chiều kim đồng hồ thì phía
+  // trong nằm bên trái hướng đi.
+  const outside = side === 'outside';
+  const inwardSign = (signedArea(ring) > 0 ? 1 : -1) * (outside ? -1 : 1);
+  const water = (outline.water ?? []).map((poly) => closedRing(poly).map(proj.to));
+  const inWater = (p: Local): boolean => water.some((poly) => insidePolygon(p, poly));
+  const usable = (p: Local): boolean => insidePolygon(p, ring) !== outside && !inWater(p);
+  return { proj, ring, cumulative, perimeter: cumulative[cumulative.length - 1]!, inwardSign, usable };
+}
+
+/**
+ * Điểm cách mép `inset` mét về phía chạy (trong công viên / ngoài bờ hồ) tại
+ * vị trí `along` dọc ranh giới. Chỗ hẹp hay rơi xuống nước thì lùi dần về mép.
+ */
+function edgePoint(o: PreparedOutline, along: number, inset: number): Local {
+  const { p, tx, ty } = pointAlong(o.ring, o.cumulative, along);
+  // Pháp tuyến trái của hướng đi dọc ranh giới là (−ty, tx).
+  const nx = -ty * o.inwardSign;
+  const ny = tx * o.inwardSign;
+  let depth = inset;
+  let candidate = { x: p.x + nx * depth, y: p.y + ny * depth };
+  while (depth > 1 && !o.usable(candidate)) {
+    depth /= 2;
+    candidate = { x: p.x + nx * depth, y: p.y + ny * depth };
+  }
+  return candidate;
+}
+
+/** Điểm cuối tuyến cách ranh giới quá mức này thì không bám theo ranh giới, mét. */
+const FOLLOW_REACH = 300;
+
+export interface FollowOutlineOptions {
+  /** Điểm cuối tuyến hiện tại. */
+  from: GeoPoint;
+  /** Hướng đang chạy ở điểm cuối, radian (phương vị) — chọn chiều đi tiếp. */
+  heading: number;
+  /** Quãng đường dọc ranh giới cần đi tiếp, mét. */
+  length: number;
+  side?: 'inside' | 'outside' | undefined;
+  /** Cách mép bao nhiêu mét. */
+  inset: number;
+  /** Khoảng cách giữa hai điểm mới dọc ranh giới, mét. */
+  spacing?: number;
+}
+
+/**
+ * Đi tiếp dọc ranh giới (quanh bờ hồ, quanh mép công viên) từ điểm cuối
+ * tuyến, đúng chiều đang chạy: waypoint mới đặt cách mép như lúc dựng vòng,
+ * để engine bám đường ven hồ chứ không cắt ra phố phía trong.
+ *
+ * `from` không ở gần ranh giới thì trả `null` — tuyến không chạy quanh nơi này.
+ */
+export function followOutline(outline: ParkOutline, options: FollowOutlineOptions): GeoPoint[] | null {
+  const o = prepareOutline(outline, options.side);
+  if (!o || !(options.length > 0)) return null;
+  const fromLocal = o.proj.to(options.from);
+  const near = nearestAlong(o.ring, o.cumulative, fromLocal);
+  if (near.distance > FOLLOW_REACH && !insidePolygon(fromLocal, o.ring)) return null;
+
+  // Chiều dọc ranh giới cùng phía với hướng đang chạy.
+  const { tx, ty } = pointAlong(o.ring, o.cumulative, near.along);
+  const direction = tx * Math.sin(options.heading) + ty * Math.cos(options.heading) >= 0 ? 1 : -1;
+  const count = Math.max(1, Math.round(options.length / (options.spacing ?? 250)));
+  const via: GeoPoint[] = [];
+  for (let k = 1; k <= count; k += 1) {
+    const along = near.along + (direction * options.length * k) / count;
+    via.push(o.proj.from(edgePoint(o, along, options.inset)));
+  }
+  return via;
+}
+
 /**
  * Dựng waypoint cho một vòng quanh công viên.
  *
@@ -172,21 +264,10 @@ function pointAlong(ring: readonly Local[], cumulative: readonly number[], along
  * khác.
  */
 export function planParkLoop(outline: ParkOutline, options: ParkLoopOptions, rng: Rng): ParkLoopPlan {
-  const ringGeo = closedRing(outline.ring);
-  if (ringGeo.length < 4) throw new Error('Ranh giới công viên không đủ điểm để dựng vòng.');
-
-  const proj = projector(ringGeo[0]!);
-  const ring = ringGeo.map(proj.to);
-  const cumulative = [0];
-  for (let i = 1; i < ring.length; i += 1) {
-    cumulative.push(cumulative[i - 1]! + Math.hypot(ring[i]!.x - ring[i - 1]!.x, ring[i]!.y - ring[i - 1]!.y));
-  }
-  const perimeter = cumulative[cumulative.length - 1]!;
-  // Pháp tuyến hướng vào trong: ranh giới ngược chiều kim đồng hồ thì phía
-  // trong nằm bên trái hướng đi.
+  const prepared = prepareOutline(outline, options.side);
+  if (!prepared) throw new Error('Ranh giới công viên không đủ điểm để dựng vòng.');
+  const { proj, ring, cumulative, perimeter, inwardSign, usable } = prepared;
   const outside = options.side === 'outside';
-  // Hướng "đi vào": vào trong ranh giới, hoặc ra ngoài khi chạy quanh bờ hồ.
-  const inwardSign = (signedArea(ring) > 0 ? 1 : -1) * (outside ? -1 : 1);
 
   // Chọn điểm xuất phát.
   let start: GeoPoint;
@@ -213,10 +294,6 @@ export function planParkLoop(outline: ParkOutline, options: ParkLoopOptions, rng
   }
   const direction = rng.next() < 0.5 ? 1 : -1;
   const style: ParkLoopStyle = outside ? 'perimeter' : options.style ?? pickStyle(rng);
-  const water = (outline.water ?? []).map((poly) => closedRing(poly).map(proj.to));
-  const inWater = (p: Local): boolean => water.some((poly) => insidePolygon(p, poly));
-  /** Điểm dùng được: trong công viên, không dưới nước. */
-  const usable = (p: Local): boolean => insidePolygon(p, ring) !== outside && !inWater(p);
 
   // Điểm trung gian đi lần lượt quanh công viên theo một chiều, bắt đầu từ
   // chỗ gần cổng nhất — thứ tự quanh mép giữ cho vòng không tự cắt chéo. Mỗi

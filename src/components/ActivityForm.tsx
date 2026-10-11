@@ -65,6 +65,11 @@ interface ActivityFormProps {
   /** Công viên đang chọn còn trong vùng đang xem: nút tự vẽ sẽ vẽ vòng quanh nó. */
   parkName: string | null;
   onChange: (patch: Partial<ActivityParams>) => void;
+  /**
+   * Người dùng gõ quãng đường (mét). Tách khỏi `onChange` để tầng gọi vẽ lại
+   * tuyến cho khớp — nút "Dùng quãng đường tuyến đã vẽ" thì không.
+   */
+  onDistanceInput: (meters: number) => void;
   onGenerate: () => void;
   onAutoRoute: () => void;
 }
@@ -93,6 +98,7 @@ export function ActivityForm({
   canAutoRoute,
   parkName,
   onChange,
+  onDistanceInput,
   onGenerate,
   onAutoRoute,
 }: ActivityFormProps): React.JSX.Element {
@@ -180,7 +186,7 @@ export function ActivityForm({
     setDistanceText(value);
     const km = Number(value);
     if (value.trim() !== '' && Number.isFinite(km) && km > 0) {
-      onChange({ targetDistance: km * 1000 });
+      onDistanceInput(km * 1000);
     }
   };
 

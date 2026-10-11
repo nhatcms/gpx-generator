@@ -3,6 +3,7 @@ import {
   projectOntoRoute,
   waypointAlongDistances,
   waypointInsertIndex,
+  cutWaypointsAt,
 } from '../src/state/waypoint-slot';
 import type { GeoPoint, RoutePoint } from '../src/core/types';
 
@@ -121,5 +122,35 @@ describe('waypointInsertIndex', () => {
   it('ít hơn 2 waypoint thì chèn vào cuối', () => {
     expect(waypointInsertIndex(straightRoute(100), [at(0)], at(50))).toBe(1);
     expect(waypointInsertIndex(straightRoute(100), [], at(50))).toBe(0);
+  });
+});
+
+describe('cutWaypointsAt', () => {
+  // Tuyến chữ L: 0 → 100m về bắc → 200m về đông; ba waypoint ở hai đầu và góc.
+  const lRoute: RoutePoint[] = [
+    { lat: 10.77, lon: 106.7, distance: 0 },
+    { lat: 10.771, lon: 106.7, distance: 100 },
+    { lat: 10.771, lon: 106.701, distance: 200 },
+  ];
+  const lWaypoints: GeoPoint[] = lRoute.map(({ lat, lon }) => ({ lat, lon }));
+
+  it('giữ waypoint trước điểm cắt, điểm cắt nằm trên tuyến cũ làm điểm cuối', () => {
+    const cut = cutWaypointsAt(lRoute, lWaypoints, 150);
+    expect(cut).toHaveLength(3);
+    expect(cut.slice(0, 2)).toEqual(lWaypoints.slice(0, 2));
+    expect(cut[2]!.lat).toBeCloseTo(10.771, 9);
+    expect(cut[2]!.lon).toBeCloseTo(106.7005, 9);
+  });
+
+  it('cắt trước waypoint giữa thì bỏ waypoint đó', () => {
+    const cut = cutWaypointsAt(lRoute, lWaypoints, 50);
+    expect(cut).toHaveLength(2);
+    expect(cut[0]).toEqual(lWaypoints[0]);
+    expect(cut[1]!.lat).toBeCloseTo(10.7705, 9);
+  });
+
+  it('không ngắn hơn tuyến thì trả nguyên', () => {
+    expect(cutWaypointsAt(lRoute, lWaypoints, 200)).toEqual(lWaypoints);
+    expect(cutWaypointsAt(lRoute, lWaypoints, 500)).toEqual(lWaypoints);
   });
 });

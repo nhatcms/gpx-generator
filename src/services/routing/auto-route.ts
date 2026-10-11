@@ -9,6 +9,7 @@ import {
   type Bounds,
   type LoopShape,
 } from '../../core/loop-planner';
+import { snapWaypointsToPath } from '../../core/route';
 import type { CacheStore } from '../cache';
 import { routeWithCache } from './index';
 import { RoutingError, type RoutingProvider } from './types';
@@ -107,6 +108,7 @@ export async function planLoopRoute(
 
     // Chỉ tìm đường một vòng; tổng = một vòng × số vòng.
     let lapDistance: number;
+    let geometry: GeoPoint[];
     try {
       const response = await routeWithCache(
         provider,
@@ -118,6 +120,7 @@ export async function planLoopRoute(
         cache,
       );
       lapDistance = response.distance;
+      geometry = response.geometry;
     } catch (err) {
       if (err instanceof RoutingError && SNAP_ERROR_CODES.has(err.code)) {
         // Một điểm rơi vào hồ, khu cấm… — rút dạng vòng khác và thử lại.
@@ -130,7 +133,8 @@ export async function planLoopRoute(
     const distance = lapDistance * plan.laps;
     const error = (distance - req.targetDistance) / req.targetDistance;
     if (!best || Math.abs(error) < Math.abs(best.error)) {
-      best = { waypoints: plan.waypoints, distance, lapDistance, laps: plan.laps, error };
+      // Điểm vòng tròn có thể rơi xuống hồ: dời về chỗ tuyến thật đi qua.
+      best = { waypoints: snapWaypointsToPath(geometry, plan.waypoints), distance, lapDistance, laps: plan.laps, error };
     }
     if (Math.abs(error) <= DISTANCE_TOLERANCE) break;
 

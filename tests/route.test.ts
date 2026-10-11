@@ -1,5 +1,5 @@
 import { describe, it, expect } from 'vitest';
-import { densifyRoute, indexAtDistance, valueAtDistance } from '../src/core/route';
+import { densifyRoute, indexAtDistance, routeCoverage, snapWaypointsToPath, valueAtDistance } from '../src/core/route';
 import { distanceToPolyline, distanceToPolylineRange, cumulativeDistance, destination } from '../src/core/geo';
 import { createRng } from '../src/core/models/random';
 import { parseGpx } from '../src/core/gpx/parse';
@@ -91,5 +91,74 @@ describe('parseGpx — múi giờ', () => {
     const parsed = parseGpx(xml);
     expect(parsed.points[0]!.time!.toISOString()).toBe('2026-10-11T06:30:00.000Z');
     expect(parsed.points[1]!.time!.toISOString()).toBe('2026-10-11T06:30:01.000Z');
+  });
+});
+
+// Vòng vuông 400m, mỗi cạnh 100m (khoảng cách lấy theo trường `distance`).
+const squareLoop: RoutePoint[] = [
+  { lat: 10.77, lon: 106.7, distance: 0 },
+  { lat: 10.771, lon: 106.7, distance: 100 },
+  { lat: 10.771, lon: 106.701, distance: 200 },
+  { lat: 10.77, lon: 106.701, distance: 300 },
+  { lat: 10.77, lon: 106.7, distance: 400 },
+];
+
+describe('routeCoverage', () => {
+  it('ngắn hơn một vòng: phần chạy qua dừng ở điểm về đích, phần còn lại tách riêng', () => {
+    const c = routeCoverage(squareLoop, 150, 1)!;
+    expect(c.finishLap).toBe(1);
+    expect(c.finishDistance).toBe(150);
+    expect(c.finish.lat).toBeCloseTo(10.771, 9);
+    expect(c.finish.lon).toBeCloseTo(106.7005, 9);
+    expect(c.covered.map((p) => p.distance)).toEqual([0, 100, 150]);
+    expect(c.uncovered.map((p) => p.distance)).toEqual([150, 200, 300, 400]);
+  });
+
+  it('nhiều vòng: cả vòng có chạy qua, về đích giữa vòng cuối', () => {
+    const c = routeCoverage(squareLoop, 900, 3)!;
+    expect(c.finishLap).toBe(3);
+    expect(c.covered).toHaveLength(squareLoop.length);
+    expect(c.uncovered).toEqual([]);
+    expect(c.finish.lat).toBeCloseTo(10.771, 9);
+    expect(c.finish.lon).toBeCloseTo(106.7, 9);
+  });
+
+  it('về đích đúng cuối vòng thì tính là vòng đó', () => {
+    const c = routeCoverage(squareLoop, 800, 2)!;
+    expect(c.finishLap).toBe(2);
+    expect(c.finish.lat).toBeCloseTo(10.77, 9);
+    expect(c.finish.lon).toBeCloseTo(106.7, 9);
+  });
+
+  it('thiếu vòng hoặc tuyến hở ngắn hơn số km: về đích ở cuối tuyến có được', () => {
+    expect(routeCoverage(squareLoop, 1000, 2)!.finishDistance).toBe(800);
+    const open = squareLoop.slice(0, 3);
+    const c = routeCoverage(open, 500, 4)!;
+    expect(c.finishLap).toBe(1);
+    expect(c.finishDistance).toBe(200);
+    expect(c.uncovered).toEqual([]);
+  });
+});
+
+describe('snapWaypointsToPath', () => {
+  // Đường ven bờ chạy thẳng hướng đông 1 km; hồ ở phía bắc.
+  const shore = [0, 250, 500, 750, 1000].map((m) => destination({ lat: 21.05, lon: 105.82 }, Math.PI / 2, m));
+
+  it('điểm rơi xuống hồ được dời về đúng chỗ tuyến đi qua', () => {
+    const inLake = destination(shore[2]!, 0, 120);
+    const snapped = snapWaypointsToPath(shore, [shore[0]!, inLake, shore[4]!]);
+    expect(distanceToPolyline(snapped[1]!, shore)).toBeLessThan(0.5);
+    expect(snapped[1]!.lon).toBeCloseTo(shore[2]!.lon, 6);
+    // Điểm đã nằm trên tuyến giữ nguyên toạ độ.
+    expect(snapped[0]).toEqual(shore[0]);
+    expect(snapped[2]).toEqual(shore[4]);
+  });
+
+  it('tuyến đi–về: điểm sau chiếu lên chiều về, không nhảy lùi về chiều đi', () => {
+    const outAndBack = [...shore, ...shore.slice(0, -1).reverse()];
+    const nearMid = destination(shore[2]!, 0, 30);
+    const snapped = snapWaypointsToPath(outAndBack, [shore[0]!, shore[4]!, nearMid, shore[0]!]);
+    expect(distanceToPolyline(snapped[2]!, shore)).toBeLessThan(0.5);
+    expect(snapped[3]).toEqual(snapped[0]);
   });
 });

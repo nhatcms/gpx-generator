@@ -13,10 +13,14 @@ import { useGeneration } from './hooks/useGeneration';
 import { containsPoint, type Bounds } from './core/loop-planner';
 import { MapEditor, type MapFocus } from './components/MapEditor';
 import { useParkRoute } from './hooks/useParkRoute';
-import { isClosedLoop, repeatRoute } from './core/route';
+import { isClosedLoop, pointAtDistance, repeatRoute, routeCoverage } from './core/route';
+import { bearing } from './core/geo';
 import { PlacePicker } from './components/PlacePicker';
 import { AdjustSuggestion } from './components/AdjustSuggestion';
 import { proposeAdjustment } from './state/auto-adjust';
+import { cutWaypointsAt } from './state/waypoint-slot';
+import { useRouteExtension } from './hooks/useRouteExtension';
+import { DISTANCE_TOLERANCE } from './services/routing/auto-route';
 import type { Park } from './services/places';
 import { ActivityForm } from './components/ActivityForm';
 import { PreviewCharts } from './components/PreviewCharts';
@@ -42,7 +46,7 @@ import { Card } from '@/components/ui/card';
 
 const STATUS_LABEL: Record<AppState['status'], string> = {
   idle: '',
-  planning: 'Đang tìm vòng chạy phù hợp trong vùng đang xem…',
+  planning: 'Đang tìm vòng chạy phù hợp…',
   routing: 'Đang tìm đường…',
   elevating: 'Đang lấy dữ liệu độ cao…',
   generating: 'Đang sinh dữ liệu…',
@@ -79,6 +83,11 @@ function parkVisible(park: Park, view: Bounds): boolean {
   return !(b.east < view.west || b.west > view.east || b.north < view.south || b.south > view.north);
 }
 
+/** Đợi người dùng gõ xong số km rồi mới cắt/nối tuyến, mili giây. */
+const FIT_DEBOUNCE_MS = 800;
+/** Hướng đang chạy ở cuối tuyến lấy trên đoạn cuối dài chừng này, mét. */
+const END_HEADING_SPAN_M = 60;
+
 export function App(): React.JSX.Element {
   const [state, dispatch] = useReducer(reducer, undefined, initState);
   const [highlightPoint, setHighlightPoint] = useState<GeoPoint | null>(null);
@@ -103,6 +112,7 @@ export function App(): React.JSX.Element {
   useRoute(state.waypoints, state.params.mode, dispatch);
   const autoRoute = useAutoRoute(dispatch);
   const parkRoute = useParkRoute(dispatch);
+  const extendRoute = useRouteExtension(dispatch);
 
   // Tuyến khép kín thì lặp đủ số vòng; bản đồ vẫn vẽ một vòng để sửa được.
   const closedLoop = state.route !== null && isClosedLoop(state.route);
@@ -112,6 +122,11 @@ export function App(): React.JSX.Element {
     [state.route, laps],
   );
   const totalRouteDistance = state.routeDistance * laps;
+  // Điểm về đích trên bản đồ: buổi chạy dừng đúng ở số km đang nhập.
+  const coverage = useMemo(
+    () => (state.route ? routeCoverage(state.route, state.params.targetDistance, laps) : null),
+    [state.route, state.params.targetDistance, laps],
+  );
   const { generate, running: generating } = useGeneration(fullRoute, state.params, dispatch);
 
   // Đề xuất tự chỉnh thông số khi tuyến và con số người dùng nhập không khớp.
@@ -253,6 +268,89 @@ export function App(): React.JSX.Element {
   const handleParamsChange = useCallback((patch: Partial<ActivityParams>) => {
     dispatch({ type: 'updateParams', patch });
   }, []);
+
+  /**
+   * Số km vừa gõ đang chờ áp vào tuyến: giữ mảng waypoint lúc gõ xong. Tuyến
+   * chưa tìm đường xong thì đợi `route` về; người dùng đổi waypoint trước đó
+   * thì bỏ — không cắt/nối vào một tuyến khác.
+   */
+  const fitPendingRef = useRef<GeoPoint[] | null>(null);
+  const fitTimerRef = useRef<ReturnType<typeof setTimeout> | undefined>(undefined);
+  /** Tăng mỗi lần gõ số km — kết quả tìm đoạn nối của lần gõ cũ thì bỏ. */
+  const fitVersionRef = useRef(0);
+  useEffect(() => () => clearTimeout(fitTimerRef.current), []);
+
+  /**
+   * Chỉnh tuyến cho dài đúng số km mà phần cũ giữ nguyên hình: ngắn hơn thì
+   * cắt bỏ phần thừa, dài hơn thì đi tiếp về phía trước từ điểm cuối theo
+   * đường thật, tự đặt điểm mới. Tuyến nhiều vòng thì thôi lặp vòng — tuyến
+   * trên bản đồ là đúng đường chạy.
+   */
+  const fitRouteToDistance = useCallback(async () => {
+    const pending = fitPendingRef.current;
+    if (!pending) return;
+    const version = fitVersionRef.current;
+    const { route, waypoints, laps, params } = stateRef.current;
+    if (pending !== waypoints) {
+      fitPendingRef.current = null;
+      return;
+    }
+    const last = route?.[route.length - 1];
+    if (!route || !last || waypoints.length < 2) return;
+    fitPendingRef.current = null;
+
+    const target = params.targetDistance;
+    const lapLength = last.distance;
+    const total = lapLength * (isClosedLoop(route) ? laps : 1);
+    // Đã khớp trong sai số tự vẽ thì để nguyên (kể cả tuyến nhiều vòng).
+    if (Math.abs(total - target) <= target * DISTANCE_TOLERANCE) return;
+
+    if (target < lapLength) {
+      pushHistory();
+      setAutoRouteWarnings([]);
+      dispatch({ type: 'setWaypoints', points: cutWaypointsAt(route, waypoints, target) });
+      return;
+    }
+
+    const result = await extendRoute({
+      from: waypoints[waypoints.length - 1]!,
+      heading: bearing(pointAtDistance(route, Math.max(0, lapLength - END_HEADING_SPAN_M)), last),
+      distance: target - lapLength,
+      mode: params.mode,
+      seed: params.seed,
+      // Tuyến quanh hồ/công viên đang chọn: đi tiếp dọc ranh giới của nó.
+      park: selectedPark,
+    });
+    if (!result) return;
+    // Trong lúc chờ, người dùng đã sửa tuyến hoặc gõ số km khác: bỏ kết quả.
+    if (stateRef.current.waypoints !== waypoints || fitVersionRef.current !== version) {
+      if (stateRef.current.status === 'planning') dispatch({ type: 'setStatus', status: 'idle' });
+      return;
+    }
+    pushHistory();
+    dispatch({ type: 'setWaypoints', points: [...waypoints, ...result.waypoints] });
+    setAutoRouteWarnings(result.warnings);
+  }, [extendRoute, pushHistory, selectedPark]);
+
+  // Tuyến tìm đường xong: áp số km còn chờ (nếu có).
+  useEffect(() => {
+    void fitRouteToDistance();
+  }, [state.route, fitRouteToDistance]);
+
+  /** Gõ số km: đợi gõ xong rồi cắt/nối tuyến cho khớp. */
+  const handleDistanceInput = useCallback(
+    (meters: number) => {
+      dispatch({ type: 'updateParams', patch: { targetDistance: meters } });
+      fitPendingRef.current = null;
+      fitVersionRef.current += 1;
+      clearTimeout(fitTimerRef.current);
+      fitTimerRef.current = setTimeout(() => {
+        fitPendingRef.current = stateRef.current.waypoints;
+        void fitRouteToDistance();
+      }, FIT_DEBOUNCE_MS);
+    },
+    [fitRouteToDistance],
+  );
 
   /**
    * Hạt giống cho lần vẽ tuyến kế tiếp. Lần đầu dùng đúng hạt giống của phiên
@@ -447,6 +545,7 @@ export function App(): React.JSX.Element {
             <MapEditor
               waypoints={state.waypoints}
               route={state.route}
+              coverage={coverage}
               generatedTrack={state.generated?.points ?? null}
               highlightPoint={highlightPoint}
               fitRequest={fitRequest}
@@ -603,6 +702,7 @@ export function App(): React.JSX.Element {
             canAutoRoute={viewBounds !== null}
             parkName={parkInView ? selectedPark.name : null}
             onChange={handleParamsChange}
+            onDistanceInput={handleDistanceInput}
             onGenerate={handleGenerate}
             onAutoRoute={() => void handleAutoRoute()}
           />

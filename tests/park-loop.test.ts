@@ -1,5 +1,5 @@
 import { describe, it, expect } from 'vitest';
-import { planParkLoop, insidePolygon, type ParkOutline } from '../src/core/park-loop';
+import { followOutline, planParkLoop, insidePolygon, type ParkOutline } from '../src/core/park-loop';
 import { isClosedLoop, repeatRoute } from '../src/core/route';
 import { createRng } from '../src/core/models/random';
 import { destination, haversine, metersPerDegLon, METERS_PER_DEG_LAT, totalDistance } from '../src/core/geo';
@@ -324,5 +324,38 @@ describe('chạy vòng phía ngoài (quanh bờ hồ, quanh sân)', () => {
       expect(plan.style).toBe('perimeter');
       for (const p of plan.waypoints) expect(insidePolygon(local(p), lake)).toBe(false);
     }
+  });
+});
+
+describe('followOutline', () => {
+  // Hồ vuông 500m: chạy vòng phía ngoài, đang ở giữa bờ nam.
+  const lake = squarePark();
+  const se = lake.ring[1]!;
+  const southMid = destination(SW, Math.PI / 2, 250);
+  const local = toLocal(SW);
+  const polygon = lake.ring.map(local);
+
+  it('đi tiếp dọc bờ theo chiều đang chạy, điểm mới nằm ngoài bờ cách mép đúng khoảng lùi', () => {
+    const via = followOutline(lake, { from: southMid, heading: Math.PI / 2, length: 400, side: 'outside', inset: 20 })!;
+    expect(via.length).toBeGreaterThan(1);
+    for (const p of via) {
+      expect(insidePolygon(local(p), polygon)).toBe(false);
+    }
+    // 250m còn lại của bờ nam rồi rẽ lên bờ đông 150m — không cắt ra xa bờ.
+    const end = via[via.length - 1]!;
+    expect(haversine(end, destination(destination(se, 0, 150), Math.PI / 2, 20))).toBeLessThan(2);
+  });
+
+  it('đang chạy về phía tây thì đi tiếp về phía tây', () => {
+    const via = followOutline(lake, { from: southMid, heading: (3 * Math.PI) / 2, length: 200, side: 'outside', inset: 20 })!;
+    const end = via[via.length - 1]!;
+    expect(end.lon).toBeLessThan(southMid.lon);
+    // 200m về phía tây từ giữa bờ nam: cách góc tây nam 50m, ngoài bờ 20m.
+    expect(haversine(end, destination(destination(SW, Math.PI / 2, 50), Math.PI, 20))).toBeLessThan(2);
+  });
+
+  it('điểm cuối tuyến ở xa ranh giới thì không bám', () => {
+    const far = destination(SW, Math.PI, 2000);
+    expect(followOutline(lake, { from: far, heading: 0, length: 500, side: 'outside', inset: 20 })).toBeNull();
   });
 });

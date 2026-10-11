@@ -10,6 +10,7 @@ import {
 } from 'maplibre-gl';
 import type { Feature, FeatureCollection, LineString } from 'geojson';
 import type { GeoPoint, RoutePoint } from '../core/types';
+import type { RouteCoverage } from '../core/route';
 import { waypointInsertIndex } from '../state/waypoint-slot';
 import type { Bounds } from '../core/loop-planner';
 import { loadConfig, type ServiceConfig } from '../services/config';
@@ -20,6 +21,11 @@ import { Tooltip, TooltipContent, TooltipTrigger } from '@/components/ui/tooltip
 interface MapEditorProps {
   waypoints: GeoPoint[];
   route: RoutePoint[] | null;
+  /**
+   * Buổi chạy phủ tới đâu trên tuyến theo số km đang nhập: phần chạy qua vẽ
+   * đậm, phần sau điểm về đích vẽ mờ, cắm cờ ở điểm về đích.
+   */
+  coverage: RouteCoverage | null;
   /**
    * Vệt GPS đã sinh (có nhiễu), vẽ mảnh đè lên tuyến để thấy ngay nhiễu ở
    * đoạn nào mạnh, đoạn nào nhẹ. null khi chưa sinh.
@@ -56,6 +62,8 @@ export interface MapFocus {
 }
 
 const SNAPPED_SOURCE = 'snapped-route';
+/** Phần tuyến sau điểm về đích — không chạy tới. */
+const UNCOVERED_SOURCE = 'uncovered-route';
 const DIRECT_SOURCE = 'direct-route';
 const GENERATED_SOURCE = 'generated-track';
 const HIGHLIGHT_SOURCE = 'highlight-point';
@@ -105,6 +113,7 @@ function lineFeature(points: readonly GeoPoint[]): Feature<LineString> {
 interface MapData {
   waypoints: readonly GeoPoint[];
   route: readonly RoutePoint[] | null;
+  coverage: RouteCoverage | null;
   generatedTrack: readonly GeoPoint[] | null;
   highlightPoint: GeoPoint | null;
 }
@@ -118,7 +127,11 @@ function drawRoute(map: MapLibreMap, data: MapData): void {
   // Khi chưa có đường đã snap, hiện các đoạn thẳng nối waypoint để người
   // dùng thấy ngay rằng đường chưa bám vào lối đi thật.
   geoJsonSource(map, DIRECT_SOURCE)?.setData(lineFeature(data.route ? [] : data.waypoints));
-  geoJsonSource(map, SNAPPED_SOURCE)?.setData(lineFeature(data.route ?? []));
+  const covered = data.route && data.coverage ? data.coverage.covered : data.route;
+  geoJsonSource(map, SNAPPED_SOURCE)?.setData(lineFeature(covered ?? []));
+  geoJsonSource(map, UNCOVERED_SOURCE)?.setData(
+    lineFeature(data.route && data.coverage ? data.coverage.uncovered : []),
+  );
 }
 
 function drawGenerated(map: MapLibreMap, data: MapData): void {
@@ -145,6 +158,7 @@ function drawHighlight(map: MapLibreMap, data: MapData): void {
 export function MapEditor({
   waypoints,
   route,
+  coverage,
   generatedTrack,
   highlightPoint,
   fitRequest,
@@ -171,8 +185,8 @@ export function MapEditor({
   };
 
   // Dữ liệu mới nhất cho handler gắn một lần (load, click trên tuyến).
-  const dataRef = useRef<MapData>({ waypoints, route, generatedTrack, highlightPoint });
-  dataRef.current = { waypoints, route, generatedTrack, highlightPoint };
+  const dataRef = useRef<MapData>({ waypoints, route, coverage, generatedTrack, highlightPoint });
+  dataRef.current = { waypoints, route, coverage, generatedTrack, highlightPoint };
 
   /**
    * Khớp khung nhìn chỉ khi tuyến xuất hiện lần đầu (kể cả phiên khôi phục)
@@ -242,6 +256,16 @@ export function MapEditor({
         },
       });
 
+      map.addSource(UNCOVERED_SOURCE, { type: 'geojson', data: empty });
+      map.addLayer({
+        id: UNCOVERED_SOURCE,
+        type: 'line',
+        source: UNCOVERED_SOURCE,
+        // Vẫn là tuyến (sửa được), chỉ là đoạn buổi chạy không tới: nhạt, nét đứt.
+        paint: { 'line-color': '#fc5200', 'line-width': 4, 'line-opacity': 0.35, 'line-dasharray': [1, 1.5] },
+        layout: { 'line-join': 'round' },
+      });
+
       map.addSource(SNAPPED_SOURCE, { type: 'geojson', data: empty });
       map.addLayer({
         id: SNAPPED_SOURCE,
@@ -275,7 +299,7 @@ export function MapEditor({
       });
 
       // Click vào đường đã snap chèn waypoint vào giữa hai waypoint kẹp chỗ click.
-      map.on('click', SNAPPED_SOURCE, (event: MapMouseEvent) => {
+      map.on('click', [SNAPPED_SOURCE, UNCOVERED_SOURCE], (event: MapMouseEvent) => {
         event.preventDefault();
         const { route: snapped, waypoints: current } = dataRef.current;
         if (!snapped || snapped.length === 0) return;
@@ -285,10 +309,10 @@ export function MapEditor({
         handlers.current.onInsertWaypoint(waypointInsertIndex(snapped, current, point), point);
       });
 
-      map.on('mouseenter', SNAPPED_SOURCE, () => {
+      map.on('mouseenter', [SNAPPED_SOURCE, UNCOVERED_SOURCE], () => {
         map.getCanvas().style.cursor = 'copy';
       });
-      map.on('mouseleave', SNAPPED_SOURCE, () => {
+      map.on('mouseleave', [SNAPPED_SOURCE, UNCOVERED_SOURCE], () => {
         map.getCanvas().style.cursor = '';
       });
 
@@ -375,7 +399,22 @@ export function MapEditor({
     if (!map || !readyRef.current) return;
     drawRoute(map, dataRef.current);
     fitIfNeeded(map);
-  }, [route, waypoints, fitRequest, fitIfNeeded]);
+  }, [route, coverage, waypoints, fitRequest, fitIfNeeded]);
+
+  // Cờ về đích: dịch theo số km đang nhập.
+  useEffect(() => {
+    const map = mapRef.current;
+    if (!map || !route || !coverage) return;
+    const { finish, finishLap, finishDistance } = coverage;
+    const km = (finishDistance / 1000).toFixed(2).replace('.', ',');
+    const element = document.createElement('div');
+    element.className = 'finish-flag';
+    element.title = finishLap > 1 ? `Về đích: ${km} km (vòng ${finishLap})` : `Về đích: ${km} km`;
+    const marker = new Marker({ element }).setLngLat([finish.lon, finish.lat]).addTo(map);
+    return () => {
+      marker.remove();
+    };
+  }, [route, coverage]);
 
   // Vệt GPS đã sinh.
   useEffect(() => {

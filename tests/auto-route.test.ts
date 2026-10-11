@@ -1,8 +1,9 @@
 import { describe, it, expect } from 'vitest';
 import { planLoopRoute, MAX_ATTEMPTS, DISTANCE_TOLERANCE } from '../src/services/routing/auto-route';
+import { planRouteExtension } from '../src/services/routing/extend-route';
 import { RoutingError, type RouteRequest, type RouteResponse, type RoutingProvider } from '../src/services/routing/types';
 import { MemoryCache } from '../src/services/cache';
-import { totalDistance } from '../src/core/geo';
+import { distanceToPolyline, totalDistance } from '../src/core/geo';
 import type { Bounds } from '../src/core/loop-planner';
 import type { GeoPoint } from '../src/core/types';
 
@@ -129,5 +130,93 @@ describe('planLoopRoute', () => {
         bounds: VIEW, targetDistance: 0, mode: 'run', seed: 1,
       }),
     ).rejects.toThrow(RoutingError);
+  });
+});
+
+describe('planRouteExtension', () => {
+  const from = { lat: 10.7769, lon: 106.7009 };
+  /** Hướng đông. */
+  const EAST = Math.PI / 2;
+
+  it('đi tiếp về phía trước theo hướng đang chạy, dài gần đúng phần thiếu', async () => {
+    const provider = fakeProvider(1.25);
+    const ext = await planRouteExtension(provider, new MemoryCache(), {
+      from, heading: EAST, distance: 1500, mode: 'run', seed: 3,
+    });
+    expect(ext.waypoints.length).toBeGreaterThan(0);
+    expect(ext.waypoints[0]).not.toEqual(from);
+    // Mọi điểm mới đều ở phía đông điểm cuối, xa dần — không quay về.
+    let previousLon = from.lon;
+    for (const p of ext.waypoints) {
+      expect(p.lon).toBeGreaterThan(previousLon);
+      previousLon = p.lon;
+    }
+    expect(Math.abs(ext.distance - 1500) / 1500).toBeLessThanOrEqual(DISTANCE_TOLERANCE);
+    expect(ext.warnings).toEqual([]);
+  });
+
+  it('phía trước không có đường thì chếch sang bên, vẫn không quay ngược', async () => {
+    const provider = fakeProvider(1.25, 1);
+    const ext = await planRouteExtension(provider, new MemoryCache(), {
+      from, heading: EAST, distance: 1000, mode: 'run', seed: 3,
+    });
+    const end = ext.waypoints[ext.waypoints.length - 1]!;
+    expect(end.lon).toBeGreaterThan(from.lon);
+    expect(provider.calls.length).toBeGreaterThan(1);
+  });
+
+  it('cùng hạt giống thì ra cùng đoạn nối', async () => {
+    const run = () => planRouteExtension(fakeProvider(1.25), new MemoryCache(), {
+      from, heading: EAST, distance: 2000, mode: 'run', seed: 9,
+    });
+    expect((await run()).waypoints).toEqual((await run()).waypoints);
+  });
+});
+
+describe('planRouteExtension — bám ranh giới', () => {
+  // Hồ vuông 1km, đang ở giữa bờ nam, chạy về phía đông.
+  const sw = { lat: 21.05, lon: 105.82 };
+  const east = (p: GeoPoint, m: number) => ({ lat: p.lat, lon: p.lon + m / (111_320 * Math.cos((p.lat * Math.PI) / 180)) });
+  const north = (p: GeoPoint, m: number) => ({ lat: p.lat + m / 110_540, lon: p.lon });
+  const se = east(sw, 1000);
+  const lake = { ring: [sw, se, north(se, 1000), north(sw, 1000), sw], entrances: [] };
+  const from = east(sw, 500);
+
+  it('điểm cuối sát bờ hồ thì đi tiếp dọc bờ, không đi thẳng ra phố', async () => {
+    const ext = await planRouteExtension(fakeProvider(1.0), new MemoryCache(), {
+      from, heading: Math.PI / 2, distance: 1000, mode: 'run', seed: 3, outline: lake, side: 'outside',
+    });
+    // 500m hết bờ nam rồi rẽ lên bờ đông: điểm cuối ở phía bắc góc đông nam.
+    const end = ext.waypoints[ext.waypoints.length - 1]!;
+    expect(end.lat).toBeGreaterThan(se.lat + 200 / 110_540);
+    expect(end.lon).toBeGreaterThan(se.lon);
+    expect(ext.warnings).toEqual([]);
+  });
+});
+
+describe('planLoopRoute — điểm nằm trên tuyến', () => {
+  it('waypoint trả về nằm trên đường engine tìm được, không ở toạ độ hình học gốc', async () => {
+    // Engine giả: đường thật lệch 80m về phía nam so với các điểm (như điểm
+    // giữa hồ được kéo vào đường ven bờ).
+    const paths: GeoPoint[][] = [];
+    const shifted: RoutingProvider = {
+      name: 'fake-shift',
+      async healthCheck() {
+        return true;
+      },
+      async route(req: RouteRequest): Promise<RouteResponse> {
+        const geometry = req.waypoints.map((p) => ({ lat: p.lat - 80 / 110_540, lon: p.lon }));
+        paths.push(geometry);
+        return { geometry, distance: totalDistance(geometry) * 1.25, provider: 'fake' };
+      },
+    };
+    const result = await planLoopRoute(shifted, new MemoryCache(), {
+      bounds: VIEW, targetDistance: 3000, mode: 'run', seed: 5,
+    });
+    for (const wp of result.waypoints) {
+      const nearest = Math.min(...paths.map((path) => distanceToPolyline(wp, path)));
+      expect(nearest).toBeLessThan(1);
+    }
+    expect(result.waypoints[0]).toEqual(result.waypoints[result.waypoints.length - 1]);
   });
 });

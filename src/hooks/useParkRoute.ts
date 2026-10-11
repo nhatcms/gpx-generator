@@ -1,7 +1,7 @@
 import { useCallback, useEffect, useRef } from 'react';
 import type { Dispatch } from 'react';
 import type { ActivityMode, GeoPoint } from '../core/types';
-import type { Bounds } from '../core/loop-planner';
+import { boundsAround } from '../core/loop-planner';
 import type { ParkOutline } from '../core/park-loop';
 import type { Action } from '../state/store';
 import { loadConfig } from '../services/config';
@@ -24,21 +24,6 @@ export interface ParkRouteOutcome {
   waypoints: GeoPoint[];
   laps: number;
   warnings: string[];
-}
-
-/** Nửa cạnh tối thiểu của vùng quanh địa điểm chỉ có toạ độ điểm, mét. */
-const POINT_MIN_HALF_SPAN = 270;
-
-/**
- * Vùng để tự vẽ vòng quanh một điểm: đủ rộng cho một vòng dài bằng quãng
- * đường (bán kính vòng ≈ quãng đường / 2π, thêm 30% cho đường vòng vèo) —
- * không thì 10 km bị nhồi vào ô 540m thành hàng chục vòng nhỏ.
- */
-function boundsAround(center: GeoPoint, targetDistance: number): Bounds {
-  const half = Math.max(POINT_MIN_HALF_SPAN, (targetDistance / (2 * Math.PI)) * 1.3);
-  const dLat = half / 111_320;
-  const dLon = half / (111_320 * Math.cos((center.lat * Math.PI) / 180));
-  return { south: center.lat - dLat, west: center.lon - dLon, north: center.lat + dLat, east: center.lon + dLon };
 }
 
 /**

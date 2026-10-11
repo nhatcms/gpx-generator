@@ -1,4 +1,5 @@
 import type { GeoPoint, RoutePoint } from '../core/types';
+import { pointAtDistance } from '../core/route';
 
 /**
  * Chọn chỗ chèn waypoint khi người dùng click lên tuyến đã snap.
@@ -124,4 +125,30 @@ export function waypointInsertIndex(
   let index = along.findIndex((a) => a > clickProjection.along);
   if (index < 0) index = n - 1;
   return Math.min(n - 1, Math.max(1, index));
+}
+
+/** Waypoint cách điểm cắt dưới mức này thì bỏ — trùng gần như điểm cắt, mét. */
+const CUT_MIN_GAP_M = 5;
+
+/**
+ * Cắt tuyến ở quãng đường `distance` (mét, dọc tuyến): giữ các waypoint nằm
+ * trước điểm cắt, thêm điểm cắt làm điểm cuối. Điểm cắt nằm ngay trên tuyến
+ * cũ nên tìm đường lại vẫn đi đúng đoạn cũ — tuyến giữ hình, chỉ ngắn lại.
+ *
+ * `distance` không ngắn hơn tuyến thì trả nguyên waypoint.
+ */
+export function cutWaypointsAt(
+  route: readonly RoutePoint[],
+  waypoints: readonly GeoPoint[],
+  distance: number,
+): GeoPoint[] {
+  const last = route[route.length - 1];
+  if (!last || waypoints.length < 2 || !(distance > 0) || distance >= last.distance) {
+    return [...waypoints];
+  }
+  const along = waypointAlongDistances(route, waypoints);
+  // `along` không giảm nên phần giữ lại là một đoạn đầu; điểm 1 luôn giữ.
+  const kept = waypoints.filter((_, i) => i === 0 || along[i]! < distance - CUT_MIN_GAP_M);
+  const cut = pointAtDistance(route, distance);
+  return [...kept, { lat: cut.lat, lon: cut.lon }];
 }
