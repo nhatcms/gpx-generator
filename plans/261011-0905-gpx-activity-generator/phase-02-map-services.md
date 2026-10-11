@@ -1,7 +1,7 @@
 ---
 phase: 2
 title: Adapter dịch vụ bản đồ — routing, elevation, tile
-status: pending
+status: done
 depends_on: [1]
 owns:
   - src/services/routing/types.ts

@@ -1,7 +1,7 @@
 ---
 phase: 6
 title: Kiểm chứng thực tế — đối chiếu với dữ liệu thật
-status: pending
+status: in_progress
 depends_on: [4]
 owns:
   - scripts/analyze-reference-gpx.ts

@@ -1,30 +1,69 @@
-import { useState } from 'react';
-import type { ActivityParams, ActivityMode, DurationBasis } from '../core/types';
+import { useMemo, useState } from 'react';
+import {
+  AdjustmentsHorizontalIcon,
+  ArrowPathIcon,
+  BoltIcon,
+  ChevronDownIcon,
+  Cog6ToothIcon,
+  ExclamationTriangleIcon,
+  HeartIcon,
+  SparklesIcon,
+} from '@heroicons/react/24/outline';
+import { ClockIcon, MapIcon } from '@heroicons/react/20/solid';
+import type {
+  ActivityParams,
+  ActivityMode,
+  BiometricParams,
+  DurationBasis,
+  RoutePoint,
+} from '../core/types';
 import { DEVICES } from '../core/gpx/devices';
+import { ACTIVITY_MODES, ACTIVITY_PROFILES, estimateTypicalDuration } from '../core/activities';
 import { NOISE_PRESETS } from '../core/models/gps-noise';
 import { AUTO_NOISE_PRESET } from '../core/models/road-environment';
 import {
   formatDuration,
   parseDuration,
   formatTempo,
+  formatPace,
   paceFromDistance,
+  parsePace,
+  parseSpeedKmh,
   isPaceReasonable,
   combineDateTime,
   toDateInput,
   toTimeInput,
 } from '../state/format';
 import { suggestName } from '../state/store';
+import { WorkoutFields } from './WorkoutFields';
+import { InfoTip } from './InfoTip';
+import { FieldHint, FormField } from './FormField';
+import { DatePicker, TimePicker } from './DateTimeFields';
+import { Button } from '@/components/ui/button';
+import { Card, CardContent, CardHeader, CardTitle } from '@/components/ui/card';
+import { Checkbox } from '@/components/ui/checkbox';
+import { Collapsible, CollapsibleContent, CollapsibleTrigger } from '@/components/ui/collapsible';
+import { Input } from '@/components/ui/input';
+import { Label } from '@/components/ui/label';
+import { Select, SelectContent, SelectItem, SelectTrigger, SelectValue } from '@/components/ui/select';
+import { Separator } from '@/components/ui/separator';
+import { Slider } from '@/components/ui/slider';
+import { Switch } from '@/components/ui/switch';
+import { Tooltip, TooltipContent, TooltipTrigger } from '@/components/ui/tooltip';
+import { cn } from '@/lib/utils';
 
 interface ActivityFormProps {
   params: ActivityParams;
   /** Quãng đường của tuyến đã vẽ, mét. Hiển thị làm gợi ý. */
   routeDistance: number;
+  /** Tuyến đã vẽ (có độ cao) — để ước lượng thời gian theo địa hình thật. */
+  route: readonly RoutePoint[] | null;
   canGenerate: boolean;
   busy: boolean;
   /** Bản đồ đã sẵn sàng cho tự vẽ tuyến trong vùng đang xem. */
   canAutoRoute: boolean;
-  /** Người dùng đã chấm ít nhất một điểm — điểm đầu sẽ làm xuất phát. */
-  hasStartPoint: boolean;
+  /** Công viên đang chọn còn trong vùng đang xem: nút tự vẽ sẽ vẽ vòng quanh nó. */
+  parkName: string | null;
   onChange: (patch: Partial<ActivityParams>) => void;
   onGenerate: () => void;
   onAutoRoute: () => void;
@@ -48,23 +87,51 @@ const DEVICE_LABELS: Record<string, string> = {
 export function ActivityForm({
   params,
   routeDistance,
+  route,
   canGenerate,
   busy,
   canAutoRoute,
-  hasStartPoint,
+  parkName,
   onChange,
   onGenerate,
   onAutoRoute,
 }: ActivityFormProps): React.JSX.Element {
   const [advancedOpen, setAdvancedOpen] = useState(false);
-  const [durationText, setDurationText] = useState(formatDuration(params.targetDuration));
-  const [biometricsOn, setBiometricsOn] = useState(false);
+  // Chữ đang gõ dở; null khi không sửa thì hiển thị giá trị từ params, nên
+  // đổi từ ngoài (nút "Dùng quãng đường tuyến đã vẽ") vẫn hiện đúng.
+  const [durationText, setDurationText] = useState<string | null>(null);
+  const [distanceText, setDistanceText] = useState<string | null>(null);
+  const [paceText, setPaceText] = useState<string | null>(null);
+
+  // Sinh trắc suy từ params (phiên khôi phục có số thì ô tự bật). Hai cờ cục
+  // bộ chỉ giữ ô mở khi người dùng vừa bật mà chưa gõ số nào — chưa có số
+  // thì không ghi gì vào params, không bịa giá trị mặc định.
+  const [heartRateToggle, setHeartRateToggle] = useState(false);
+  const [cadenceToggle, setCadenceToggle] = useState(false);
+  const bio = params.biometrics;
+  const heartRateOn =
+    heartRateToggle || bio?.averageHeartRate !== undefined || bio?.maxHeartRate !== undefined;
+  const cadenceOn = cadenceToggle || bio?.averageCadence !== undefined;
 
   const pace = paceFromDistance(params.targetDistance, params.targetDuration);
   const paceOk = isPaceReasonable(params.mode, pace);
+  // Thời gian của một người tập bình thường trên quãng đường đang nhập, theo
+  // môn và (nếu đã vẽ tuyến) theo độ dốc thật của tuyến.
+  const typicalDuration = useMemo(
+    () => estimateTypicalDuration(params.mode, params.targetDistance, route),
+    [params.mode, params.targetDistance, route],
+  );
+  const isCycle = ACTIVITY_PROFILES[params.mode].family === 'cycle';
 
   const handleMode = (mode: ActivityMode): void => {
-    onChange({ mode, name: suggestName(params.startTime, mode) });
+    // Chạy xen đi bộ không có nghĩa với xe đạp — bỏ khi chuyển sang môn xe.
+    const dropWorkout =
+      params.workout?.kind === 'run_walk' && ACTIVITY_PROFILES[mode].family !== 'foot';
+    onChange({
+      mode,
+      name: suggestName(params.startTime, mode),
+      ...(dropWorkout ? { workout: undefined } : {}),
+    });
   };
 
   const handleDate = (value: string): void => {
@@ -83,329 +150,538 @@ export function ActivityForm({
     if (seconds !== null && seconds > 0) onChange({ targetDuration: seconds });
   };
 
+  /**
+   * Nhập nhịp độ (phút/km; xe đạp nhập km/h): thời gian tính lại từ nhịp độ
+   * và quãng đường. Đổi quãng đường sau đó thì thời gian giữ nguyên như cũ.
+   */
+  const handlePace = (value: string): void => {
+    setPaceText(value);
+    const km = params.targetDistance / 1000;
+    if (km <= 0) return;
+    if (isCycle) {
+      const kmh = parseSpeedKmh(value);
+      if (kmh !== null) {
+        setDurationText(null);
+        onChange({ targetDuration: Math.round((km / kmh) * 3600) });
+      }
+    } else {
+      const secondsPerKm = parsePace(value);
+      if (secondsPerKm !== null) {
+        setDurationText(null);
+        onChange({ targetDuration: Math.round(secondsPerKm * km) });
+      }
+    }
+  };
+  const paceValue = isCycle
+    ? ((params.targetDistance / 1000) / (params.targetDuration / 3600)).toFixed(1).replace('.', ',')
+    : formatPace(paceFromDistance(params.targetDistance, params.targetDuration));
+
+  const handleDistance = (value: string): void => {
+    setDistanceText(value);
+    const km = Number(value);
+    if (value.trim() !== '' && Number.isFinite(km) && km > 0) {
+      onChange({ targetDistance: km * 1000 });
+    }
+  };
+
+  /** Đặt (số) hoặc gỡ (null) từng trường sinh trắc; hết trường thì tắt hẳn. */
+  const patchBiometrics = (patch: Partial<Record<keyof BiometricParams, number | null>>): void => {
+    const next: BiometricParams = { ...params.biometrics };
+    for (const key of Object.keys(patch) as (keyof BiometricParams)[]) {
+      const value = patch[key];
+      if (value === null || value === undefined) delete next[key];
+      else next[key] = value;
+    }
+    onChange({ biometrics: Object.keys(next).length > 0 ? next : undefined });
+  };
+
+  /** Ô trống gỡ trường; số không hợp lệ thì bỏ qua, giữ giá trị cũ. */
+  const handleBiometric = (key: keyof BiometricParams, text: string): void => {
+    // Giữ ô mở khi xoá trắng để gõ số mới — không thì ô biến mất giữa chừng.
+    if (key === 'averageCadence') setCadenceToggle(true);
+    else setHeartRateToggle(true);
+    if (text.trim() === '') {
+      patchBiometrics({ [key]: null });
+      return;
+    }
+    const value = Number(text);
+    if (Number.isFinite(value) && value > 0) patchBiometrics({ [key]: value });
+  };
+
+  const simplifyTolerance =
+    params.simplifyTolerance ?? DEVICES[params.deviceKey]!.simplifyTolerance;
+
   return (
-    <div className="panel activity-form">
-      <h2>Thông số buổi tập</h2>
-      <p className="hint">
-        Nhập những gì bạn còn nhớ về buổi tập. Phần mềm chỉ lấp đầy những gì
-        đồng hồ đáng lẽ đã ghi.
-      </p>
+    <Card>
+      <CardHeader>
+        <CardTitle>
+          <AdjustmentsHorizontalIcon className="text-primary size-5" aria-hidden="true" />
+          Thông số buổi tập
+        </CardTitle>
+      </CardHeader>
 
-      <label className="field">
-        <span>Loại hoạt động</span>
-        <select
-          value={params.mode}
-          onChange={(e) => handleMode(e.target.value as ActivityMode)}
+      <CardContent className="grid gap-4">
+        <FormField label="Loại hoạt động">
+          {(id) => (
+            <Select value={params.mode} onValueChange={(v) => handleMode(v as ActivityMode)}>
+              <SelectTrigger id={id}>
+                <SelectValue />
+              </SelectTrigger>
+              <SelectContent>
+                {ACTIVITY_MODES.map((mode) => (
+                  <SelectItem key={mode} value={mode}>
+                    {ACTIVITY_PROFILES[mode].label}
+                  </SelectItem>
+                ))}
+              </SelectContent>
+            </Select>
+          )}
+        </FormField>
+
+        <FormField label="Tên hoạt động">
+          {(id) => (
+            <Input id={id} type="text" value={params.name} onChange={(e) => onChange({ name: e.target.value })} />
+          )}
+        </FormField>
+
+        <div className="grid grid-cols-2 gap-3">
+          <FormField label="Ngày">
+            {(id) => (
+              <DatePicker id={id} value={params.startTime} onChange={(d) => handleDate(toDateInput(d))} />
+            )}
+          </FormField>
+          <FormField label="Giờ bắt đầu">
+            {(id) => (
+              <TimePicker id={id} value={toTimeInput(params.startTime)} onChange={handleTime} />
+            )}
+          </FormField>
+        </div>
+
+        <FormField label="Bạn đã chạy bao xa? (km)">
+          {(id) => (
+            <>
+              <Input
+                id={id}
+                type="number"
+                min="0.1"
+                step="0.01"
+                value={distanceText ?? (params.targetDistance / 1000).toFixed(2)}
+                onChange={(e) => handleDistance(e.target.value)}
+                onBlur={() => setDistanceText(null)}
+              />
+              {routeDistance > 0 && (
+                <Button
+                  type="button"
+                  variant="link"
+                  size="sm"
+                  className="h-auto justify-start p-0 text-xs"
+                  onClick={() => onChange({ targetDistance: routeDistance })}
+                >
+                  <MapIcon className="size-3.5" aria-hidden="true" />
+                  Dùng quãng đường tuyến đã vẽ: {(routeDistance / 1000).toFixed(2)} km
+                </Button>
+              )}
+            </>
+          )}
+        </FormField>
+
+        <FormField
+          label={
+            <>
+              Hết bao lâu?
+              <InfoTip>
+                Thời gian trung bình: ước lượng thời gian di chuyển của một người tập phong trào
+                bình thường (không phải vận động viên) cho môn và quãng đường này
+                {route && route.length >= 2 ? ', tính theo độ dốc của tuyến đã vẽ' : ''}. Không
+                tính thời gian dừng.
+              </InfoTip>
+            </>
+          }
+          aside={
+            typicalDuration > 0 && (
+              <Tooltip>
+                <TooltipTrigger asChild>
+                  <Button
+                    type="button"
+                    variant="secondary"
+                    size="sm"
+                    className="hover:bg-primary hover:text-primary-foreground h-6 gap-1 rounded-full px-2.5 text-xs shadow-none has-[>svg]:px-2"
+                    onClick={() => {
+                      setDurationText(null);
+                      onChange({ targetDuration: typicalDuration });
+                    }}
+                  >
+                    <ClockIcon className="size-3.5" aria-hidden="true" />
+                    Dùng TB {formatDuration(typicalDuration)}
+                  </Button>
+                </TooltipTrigger>
+                <TooltipContent>Bấm để điền thời gian trung bình vào ô bên dưới</TooltipContent>
+              </Tooltip>
+            )
+          }
         >
-          <option value="run">Chạy bộ</option>
-          <option value="bike">Đạp xe</option>
-        </select>
-      </label>
+          {(id) => (
+            <Input
+              id={id}
+              type="text"
+              value={durationText ?? formatDuration(params.targetDuration)}
+              onChange={(e) => handleDuration(e.target.value)}
+              onBlur={() => setDurationText(null)}
+              placeholder="00:50:00"
+            />
+          )}
+        </FormField>
 
-      <div className="field-row">
-        <label className="field">
-          <span>Ngày</span>
-          <input
-            type="date"
-            value={toDateInput(params.startTime)}
-            onChange={(e) => handleDate(e.target.value)}
-          />
-        </label>
+        <FormField
+          label={
+            <>
+              {isCycle ? 'Hoặc nhập tốc độ TB (km/h)' : 'Hoặc nhập nhịp độ (phút:giây /km)'}
+              <InfoTip>
+                Nhập {isCycle ? 'tốc độ' : 'nhịp độ'} và quãng đường, thời gian ở trên tự tính:{' '}
+                {(params.targetDistance / 1000).toFixed(2)} km ×{' '}
+                {isCycle ? `${paceValue} km/h` : `${paceValue} /km`} ={' '}
+                {formatDuration(params.targetDuration)}.
+              </InfoTip>
+            </>
+          }
+        >
+          {(id) => (
+            <Input
+              id={id}
+              type="text"
+              inputMode="decimal"
+              value={paceText ?? paceValue}
+              onChange={(e) => handlePace(e.target.value)}
+              onBlur={() => setPaceText(null)}
+              placeholder={isCycle ? '18,5' : '8:30'}
+            />
+          )}
+        </FormField>
 
-        <label className="field">
-          <span>Giờ bắt đầu</span>
-          <input
-            type="time"
-            value={toTimeInput(params.startTime)}
-            onChange={(e) => handleTime(e.target.value)}
-          />
-        </label>
-      </div>
+        <FormField
+          label="Con số trên là"
+          hint="Strava hiển thị cả hai. Nếu bạn nhớ con số trên đồng hồ khi đang chạy, đó thường là thời gian di chuyển."
+        >
+          {(id) => (
+            <Select
+              value={params.durationBasis}
+              onValueChange={(v) => onChange({ durationBasis: v as DurationBasis })}
+            >
+              <SelectTrigger id={id}>
+                <SelectValue />
+              </SelectTrigger>
+              <SelectContent>
+                <SelectItem value="moving">Thời gian di chuyển (không tính lúc dừng)</SelectItem>
+                <SelectItem value="elapsed">Tổng thời gian (tính cả lúc dừng)</SelectItem>
+              </SelectContent>
+            </Select>
+          )}
+        </FormField>
 
-      <label className="field">
-        <span>Bạn đã chạy bao xa? (km)</span>
-        <input
-          type="number"
-          min="0.1"
-          step="0.01"
-          value={(params.targetDistance / 1000).toFixed(2)}
-          onChange={(e) => {
-            const km = Number(e.target.value);
-            if (Number.isFinite(km) && km > 0) onChange({ targetDistance: km * 1000 });
-          }}
-        />
-        {routeDistance > 0 && (
-          <button
-            type="button"
-            className="link"
-            onClick={() => onChange({ targetDistance: routeDistance })}
-          >
-            Dùng quãng đường tuyến đã vẽ: {(routeDistance / 1000).toFixed(2)} km
-          </button>
-        )}
-      </label>
+        <div
+          className={cn(
+            'flex items-start gap-3 rounded-lg p-3',
+            paceOk ? 'bg-secondary' : 'bg-warning-bg text-warning',
+          )}
+        >
+          {paceOk ? (
+            <BoltIcon className="text-primary mt-0.5 size-5 shrink-0" aria-hidden="true" />
+          ) : (
+            <ExclamationTriangleIcon className="mt-0.5 size-5 shrink-0" aria-hidden="true" />
+          )}
+          <div className="grid gap-1">
+            <div>
+              <span className={paceOk ? 'text-muted-foreground' : undefined}>Nhịp độ trung bình: </span>
+              <strong className="tabular-nums">
+                {formatTempo(params.mode, params.targetDistance, params.targetDuration)}
+              </strong>
+            </div>
+            {!paceOk && (
+              <p className="text-xs leading-relaxed">
+                Nhịp độ này nằm ngoài khoảng thường gặp. Kiểm tra lại quãng đường và thời gian —
+                hoặc bỏ qua nếu đây là buổi chạy trail hay đi bộ.
+              </p>
+            )}
+          </div>
+        </div>
 
-      <label className="field">
-        <span>Hết bao lâu? (hh:mm:ss)</span>
-        <input
-          type="text"
-          value={durationText}
-          onChange={(e) => handleDuration(e.target.value)}
-          onBlur={() => setDurationText(formatDuration(params.targetDuration))}
-          placeholder="00:50:00"
-        />
-      </label>
-
-      <div className="field auto-route">
-        <button
+        <Button
           type="button"
+          variant="outline"
+          className="border-primary/30 text-primary hover:bg-accent hover:text-primary w-full"
           disabled={!canAutoRoute || busy}
           onClick={onAutoRoute}
-          title="Tự tìm một vòng chạy dài bằng quãng đường trên, nằm trong vùng bản đồ đang xem"
+          title={
+            parkName
+              ? `Tự tìm vòng chạy quanh ${parkName}, xuất phát ở cổng, lặp đủ số vòng cho quãng đường trên`
+              : 'Tự tìm một vòng chạy dài bằng quãng đường trên, nằm trong vùng bản đồ đang xem'
+          }
         >
-          Tự vẽ tuyến {(params.targetDistance / 1000).toFixed(1)} km trong vùng đang xem
-        </button>
-        <small className="hint">
-          Kéo bản đồ tới khu bạn đã chạy rồi bấm. Vòng chạy xuất phát từ{' '}
-          {hasStartPoint ? 'điểm 1 bạn đã chấm' : 'giữa màn hình (chấm một điểm nếu muốn chọn chỗ xuất phát)'}
-          , đi theo đường thật và về lại chỗ cũ. Đổi hạt giống trong tuỳ chọn nâng cao
-          để ra vòng khác.
-        </small>
-      </div>
+          <SparklesIcon aria-hidden="true" />
+          <span className="truncate">
+            {parkName
+              ? `Tự vẽ vòng quanh ${parkName} — ${(params.targetDistance / 1000).toFixed(1)} km`
+              : `Tự vẽ tuyến ${(params.targetDistance / 1000).toFixed(1)} km trong vùng đang xem`}
+          </span>
+        </Button>
 
-      <label className="field">
-        <span>Con số trên là</span>
-        <select
-          value={params.durationBasis}
-          onChange={(e) => onChange({ durationBasis: e.target.value as DurationBasis })}
-        >
-          <option value="moving">Thời gian di chuyển (không tính lúc dừng)</option>
-          <option value="elapsed">Tổng thời gian (tính cả lúc dừng)</option>
-        </select>
-        <small className="hint">
-          Strava hiển thị cả hai. Nếu bạn nhớ con số trên đồng hồ khi đang chạy,
-          đó thường là thời gian di chuyển.
-        </small>
-      </label>
+        <Separator />
 
-      <div className={`computed-pace ${paceOk ? '' : 'warn'}`}>
-        Nhịp độ trung bình:{' '}
-        <strong>{formatTempo(params.mode, params.targetDistance, params.targetDuration)}</strong>
-        {!paceOk && (
-          <div className="warn-text">
-            Nhịp độ này nằm ngoài khoảng thường gặp. Kiểm tra lại quãng đường và
-            thời gian — hoặc bỏ qua nếu đây là buổi chạy trail hay đi bộ.
-          </div>
-        )}
-      </div>
-
-      <label className="field">
-        <span>Tên hoạt động</span>
-        <input
-          type="text"
-          value={params.name}
-          onChange={(e) => onChange({ name: e.target.value })}
-        />
-      </label>
-
-      <button
-        type="button"
-        className="disclosure"
-        onClick={() => setAdvancedOpen(!advancedOpen)}
-        aria-expanded={advancedOpen}
-      >
-        {advancedOpen ? '▾' : '▸'} Tuỳ chọn nâng cao
-      </button>
-
-      {advancedOpen && (
-        <div className="advanced">
-          <label className="field">
-            <span>Môi trường GPS</span>
-            <select
-              value={params.noisePreset}
-              onChange={(e) => onChange({ noisePreset: e.target.value })}
-            >
-              {[AUTO_NOISE_PRESET, ...Object.keys(NOISE_PRESETS)].map((key) => (
-                <option key={key} value={key}>
-                  {NOISE_LABELS[key] ?? key}
-                </option>
-              ))}
-            </select>
-            <small className="hint">
-              Ảnh hưởng nhiều nhất tới vẻ chân thực của file. Chế độ tự động
-              đọc loại đường của từng đoạn: đại lộ thoáng gần như không nhiễu,
-              hẻm hẹp giữa nhà cao nhiễu mạnh và có cú nảy. Các preset còn lại
-              áp một môi trường cho cả tuyến.
-            </small>
-          </label>
-
-          <label className="field">
-            <span>Thiết bị</span>
-            <select
-              value={params.deviceKey}
-              onChange={(e) => onChange({ deviceKey: e.target.value })}
-            >
-              {Object.keys(DEVICES).map((key) => (
-                <option key={key} value={key}>
-                  {DEVICE_LABELS[key] ?? key}
-                </option>
-              ))}
-            </select>
-            <small className="hint">
-              Quyết định chuỗi creator, phương ngữ extension, và ngưỡng thinning
-              mặc định — ba thứ đi liền nhau trong hồ sơ thiết bị.
-            </small>
-          </label>
-
-          <label className="field">
-            <span>
-              Hệ số mệt mỏi: {(params.fatigueFactor * 100).toFixed(0)}%
-              {params.fatigueFactor < 0 ? ' (negative split)' : ''}
-            </span>
-            <input
-              type="range"
-              min="-5"
-              max="8"
-              step="0.5"
-              value={params.fatigueFactor * 100}
-              onChange={(e) => onChange({ fatigueFactor: Number(e.target.value) / 100 })}
-            />
-          </label>
-
-          <label className="field">
-            <span>
-              Ngưỡng thinning RDP: {(params.simplifyTolerance ?? DEVICES[params.deviceKey]!.simplifyTolerance).toFixed(1)} m
-            </span>
-            <input
-              type="range"
-              min="0"
-              max="3"
-              step="0.1"
-              value={params.simplifyTolerance ?? DEVICES[params.deviceKey]!.simplifyTolerance}
-              onChange={(e) => onChange({ simplifyTolerance: Number(e.target.value) })}
-            />
-            <small className="hint">Đặt 0 thì ghi đủ mọi điểm mỗi giây.</small>
-          </label>
-
-          <label className="checkbox">
-            <input
-              type="checkbox"
-              checked={params.simulateStops}
-              onChange={(e) => onChange({ simulateStops: e.target.checked })}
-            />
-            <span>Mô phỏng dừng đèn đỏ và nghỉ giữa chừng</span>
-          </label>
-
-          <label className="checkbox">
-            <input
-              type="checkbox"
-              checked={biometricsOn}
-              onChange={(e) => {
-                setBiometricsOn(e.target.checked);
-                onChange(
-                  e.target.checked
-                    ? { biometrics: { averageHeartRate: 150, maxHeartRate: 180, averageCadence: 86 } }
-                    : { biometrics: undefined },
-                );
-              }}
-            />
-            <span>Ghi nhịp tim và cadence</span>
-          </label>
-
-          {biometricsOn && (
-            <div className="biometrics">
-              <p className="hint">
-                Đây là dữ liệu bạn không có cách nào biết giá trị thật. Một file
-                GPX không có nhịp tim hoàn toàn bình thường — nhiều người chạy
-                không đeo dây đo.
-              </p>
-              <div className="field-row">
-                <label className="field">
-                  <span>Nhịp tim TB</span>
-                  <input
-                    type="number"
-                    min="40"
-                    max="220"
-                    value={params.biometrics?.averageHeartRate ?? 150}
-                    onChange={(e) =>
-                      onChange({
-                        biometrics: {
-                          ...params.biometrics,
-                          averageHeartRate: Number(e.target.value),
-                        },
-                      })
-                    }
-                  />
-                </label>
-                <label className="field">
-                  <span>Nhịp tim tối đa</span>
-                  <input
-                    type="number"
-                    min="40"
-                    max="230"
-                    value={params.biometrics?.maxHeartRate ?? 180}
-                    onChange={(e) =>
-                      onChange({
-                        biometrics: {
-                          ...params.biometrics,
-                          maxHeartRate: Number(e.target.value),
-                        },
-                      })
-                    }
-                  />
-                </label>
-                <label className="field">
-                  <span>Cadence TB</span>
-                  <input
-                    type="number"
-                    min="30"
-                    max="130"
-                    value={params.biometrics?.averageCadence ?? 86}
-                    onChange={(e) =>
-                      onChange({
-                        biometrics: {
-                          ...params.biometrics,
-                          averageCadence: Number(e.target.value),
-                        },
-                      })
-                    }
-                  />
-                </label>
-              </div>
-            </div>
-          )}
-
-          <label className="field">
-            <span>Hạt giống ngẫu nhiên</span>
-            <div className="field-row">
-              <input
-                type="number"
-                value={params.seed}
-                onChange={(e) => onChange({ seed: Number(e.target.value) })}
+        <Collapsible open={advancedOpen} onOpenChange={setAdvancedOpen}>
+          <CollapsibleTrigger asChild>
+            <Button type="button" variant="ghost" className="group -mx-2 w-[calc(100%+1rem)] justify-between px-2">
+              <span className="flex items-center gap-2">
+                <Cog6ToothIcon className="text-muted-foreground size-4" aria-hidden="true" />
+                Tuỳ chọn nâng cao
+              </span>
+              <ChevronDownIcon
+                className="text-muted-foreground size-4 transition-transform group-data-[state=open]:rotate-180"
+                aria-hidden="true"
               />
-              <button
-                type="button"
-                onClick={() => onChange({ seed: Math.floor(Math.random() * 1_000_000) })}
-              >
-                Tạo lại
-              </button>
-            </div>
-            <small className="hint">Cùng hạt giống cho ra đúng file cũ.</small>
-          </label>
-        </div>
-      )}
+            </Button>
+          </CollapsibleTrigger>
 
-      <button
-        type="button"
-        className="primary"
-        disabled={!canGenerate || busy}
-        onClick={onGenerate}
-      >
-        {busy ? 'Đang xử lý…' : 'Tạo file GPX'}
-      </button>
-      {!canGenerate && (
-        <p className="hint">Vẽ tuyến đường trên bản đồ trước — cần ít nhất 2 điểm.</p>
-      )}
-    </div>
+          <CollapsibleContent className="grid gap-4 pt-3">
+            <FormField
+              label="Môi trường GPS"
+              hint="Ảnh hưởng nhiều nhất tới vẻ chân thực của file. Chế độ tự động đọc loại đường của từng đoạn: đại lộ thoáng gần như không nhiễu, hẻm hẹp giữa nhà cao nhiễu mạnh và có cú nảy. Các preset còn lại áp một môi trường cho cả tuyến."
+            >
+              {(id) => (
+                <Select value={params.noisePreset} onValueChange={(v) => onChange({ noisePreset: v })}>
+                  <SelectTrigger id={id}>
+                    <SelectValue />
+                  </SelectTrigger>
+                  <SelectContent>
+                    {[AUTO_NOISE_PRESET, ...Object.keys(NOISE_PRESETS)].map((key) => (
+                      <SelectItem key={key} value={key}>
+                        {NOISE_LABELS[key] ?? key}
+                      </SelectItem>
+                    ))}
+                  </SelectContent>
+                </Select>
+              )}
+            </FormField>
+
+            <FormField
+              label="Thiết bị"
+              hint="Quyết định chuỗi creator, phương ngữ extension, và ngưỡng thinning mặc định — ba thứ đi liền nhau trong hồ sơ thiết bị."
+            >
+              {(id) => (
+                <Select value={params.deviceKey} onValueChange={(v) => onChange({ deviceKey: v })}>
+                  <SelectTrigger id={id}>
+                    <SelectValue />
+                  </SelectTrigger>
+                  <SelectContent>
+                    {Object.keys(DEVICES).map((key) => (
+                      <SelectItem key={key} value={key}>
+                        {DEVICE_LABELS[key] ?? key}
+                      </SelectItem>
+                    ))}
+                  </SelectContent>
+                </Select>
+              )}
+            </FormField>
+
+            <FormField
+              label="Hệ số mệt mỏi"
+              aside={
+                <span className="text-muted-foreground text-xs tabular-nums">
+                  {(params.fatigueFactor * 100).toFixed(0)}%
+                  {params.fatigueFactor < 0 ? ' (negative split)' : ''}
+                </span>
+              }
+            >
+              {(id) => (
+                <Slider
+                  id={id}
+                  min={-5}
+                  max={8}
+                  step={0.5}
+                  value={[params.fatigueFactor * 100]}
+                  onValueChange={([v]) => {
+                    if (v !== undefined) onChange({ fatigueFactor: v / 100 });
+                  }}
+                  aria-label="Hệ số mệt mỏi"
+                />
+              )}
+            </FormField>
+
+            <FormField
+              label="Ngưỡng thinning RDP"
+              aside={
+                <span className="text-muted-foreground text-xs tabular-nums">
+                  {simplifyTolerance.toFixed(1)} m
+                </span>
+              }
+              hint="Đặt 0 thì ghi đủ mọi điểm mỗi giây."
+            >
+              {(id) => (
+                <Slider
+                  id={id}
+                  min={0}
+                  max={3}
+                  step={0.1}
+                  value={[simplifyTolerance]}
+                  onValueChange={([v]) => {
+                    if (v !== undefined) onChange({ simplifyTolerance: v });
+                  }}
+                  aria-label="Ngưỡng thinning RDP"
+                />
+              )}
+            </FormField>
+
+            <WorkoutFields params={params} onChange={onChange} />
+
+            <div className="flex items-center gap-2">
+              <Checkbox
+                id="simulate-stops"
+                checked={params.simulateStops}
+                onCheckedChange={(checked) => onChange({ simulateStops: checked === true })}
+              />
+              <Label htmlFor="simulate-stops" className="font-normal">
+                Mô phỏng dừng đèn đỏ và nghỉ giữa chừng
+              </Label>
+            </div>
+
+            <fieldset className="grid min-w-0 gap-3 rounded-lg border bg-muted/40 p-3">
+              <legend className="flex items-center gap-1.5 px-1 text-sm font-medium">
+                <HeartIcon className="text-primary size-4" aria-hidden="true" />
+                Sinh trắc (mặc định tắt)
+              </legend>
+              <FieldHint>
+                Đây là dữ liệu bạn không có cách nào biết giá trị thật. Một file GPX không có nhịp
+                tim hoàn toàn bình thường — nhiều người chạy không đeo dây đo.
+              </FieldHint>
+
+              <div className="flex items-center justify-between gap-2">
+                <Label htmlFor="bio-heart-rate" className="font-normal">
+                  Ghi nhịp tim
+                </Label>
+                <Switch
+                  id="bio-heart-rate"
+                  checked={heartRateOn}
+                  onCheckedChange={(checked) => {
+                    setHeartRateToggle(checked);
+                    if (!checked) patchBiometrics({ averageHeartRate: null, maxHeartRate: null });
+                  }}
+                />
+              </div>
+
+              {heartRateOn && (
+                <>
+                  <div className="grid grid-cols-2 gap-3">
+                    <FormField label="Nhịp tim TB">
+                      {(id) => (
+                        <Input
+                          id={id}
+                          type="number"
+                          min="40"
+                          max="220"
+                          placeholder="vd. 150"
+                          value={bio?.averageHeartRate ?? ''}
+                          onChange={(e) => handleBiometric('averageHeartRate', e.target.value)}
+                        />
+                      )}
+                    </FormField>
+                    <FormField label="Nhịp tim tối đa">
+                      {(id) => (
+                        <Input
+                          id={id}
+                          type="number"
+                          min="40"
+                          max="230"
+                          placeholder="tuỳ chọn"
+                          value={bio?.maxHeartRate ?? ''}
+                          onChange={(e) => handleBiometric('maxHeartRate', e.target.value)}
+                        />
+                      )}
+                    </FormField>
+                  </div>
+                  {bio?.averageHeartRate === undefined && (
+                    <FieldHint>Nhập nhịp tim trung bình thì file mới có nhịp tim.</FieldHint>
+                  )}
+                </>
+              )}
+
+              <div className="flex items-center justify-between gap-2">
+                <Label htmlFor="bio-cadence" className="font-normal">
+                  Ghi cadence
+                </Label>
+                <Switch
+                  id="bio-cadence"
+                  checked={cadenceOn}
+                  onCheckedChange={(checked) => {
+                    setCadenceToggle(checked);
+                    if (!checked) patchBiometrics({ averageCadence: null });
+                  }}
+                />
+              </div>
+
+              {cadenceOn && (
+                <>
+                  <FormField label={`Cadence TB (${isCycle ? 'vòng/phút' : 'bước/phút, một chân'})`}>
+                    {(id) => (
+                      <Input
+                        id={id}
+                        type="number"
+                        min="30"
+                        max="130"
+                        placeholder="vd. 86"
+                        value={bio?.averageCadence ?? ''}
+                        onChange={(e) => handleBiometric('averageCadence', e.target.value)}
+                      />
+                    )}
+                  </FormField>
+                  {bio?.averageCadence === undefined && (
+                    <FieldHint>Nhập cadence trung bình thì file mới có cadence.</FieldHint>
+                  )}
+                </>
+              )}
+            </fieldset>
+
+            <FormField label="Hạt giống ngẫu nhiên" hint="Cùng hạt giống cho ra đúng file cũ.">
+              {(id) => (
+                <div className="flex gap-2">
+                  <Input
+                    id={id}
+                    type="number"
+                    value={params.seed}
+                    onChange={(e) => onChange({ seed: Number(e.target.value) })}
+                  />
+                  <Button
+                    type="button"
+                    variant="outline"
+                    onClick={() => onChange({ seed: Math.floor(Math.random() * 1_000_000) })}
+                  >
+                    <ArrowPathIcon aria-hidden="true" />
+                    Tạo lại
+                  </Button>
+                </div>
+              )}
+            </FormField>
+          </CollapsibleContent>
+        </Collapsible>
+
+        <Button
+          type="button"
+          size="lg"
+          className="w-full font-semibold"
+          disabled={!canGenerate || busy}
+          onClick={onGenerate}
+        >
+          {busy ? (
+            <ArrowPathIcon className="animate-spin" aria-hidden="true" />
+          ) : (
+            <BoltIcon aria-hidden="true" />
+          )}
+          {busy ? 'Đang xử lý…' : 'Tạo file GPX'}
+        </Button>
+        {!canGenerate && (
+          <FieldHint className="-mt-2 text-center">
+            Vẽ tuyến đường trên bản đồ trước — cần ít nhất 2 điểm.
+          </FieldHint>
+        )}
+      </CardContent>
+    </Card>
   );
 }

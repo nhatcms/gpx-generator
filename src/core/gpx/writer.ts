@@ -1,11 +1,6 @@
-import type { Activity, ActivityMode, TrackPoint } from '../types';
+import type { Activity, TrackPoint } from '../types';
+import { getProfile } from '../activities';
 import { DIALECTS, type DeviceProfile, type DialectSpec } from './devices';
-
-/** Strava ánh xạ các giá trị này sang Run và Ride. */
-const TRACK_TYPE: Record<ActivityMode, string> = {
-  run: 'running',
-  bike: 'cycling',
-};
 
 function escapeXml(value: string): string {
   return value
@@ -127,7 +122,7 @@ export function writeGpx(activity: Activity, device: DeviceProfile): string {
 
   out.push('  <trk>\n');
   out.push(`    <name>${escapeXml(activity.name)}</name>\n`);
-  out.push(`    <type>${TRACK_TYPE[activity.mode]}</type>\n`);
+  out.push(`    <type>${getProfile(activity.mode).gpxType}</type>\n`);
   out.push('    <trkseg>\n');
 
   for (const p of points) {

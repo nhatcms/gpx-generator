@@ -1,6 +1,14 @@
 import type { GeoPoint, TrackPoint } from '../types';
-import { bearing, destination, distanceToPolyline, metersPerDegLon, METERS_PER_DEG_LAT } from '../geo';
-import type { Rng } from './random';
+import {
+  bearing,
+  destination,
+  distanceToPolyline,
+  distanceToPolylineRange,
+  haversine,
+  metersPerDegLon,
+  METERS_PER_DEG_LAT,
+} from '../geo';
+import { createRng, type Rng } from './random';
 import { fromPhysical, generateOUSeries } from './ornstein-uhlenbeck';
 
 export interface GpsNoiseParams {
@@ -142,6 +150,45 @@ function generateMultipath(
   return out;
 }
 
+/** Tốc độ mà từ đó bộ lọc máy thu để lọt trọn cú nảy đa đường, m/s. */
+const FULL_DYNAMICS_SPEED = 3;
+/** Phần cú nảy vẫn lọt qua khi đứng yên hay đi rất chậm. */
+const MIN_DYNAMICS = 0.2;
+
+/**
+ * Hệ số để lọt cú nảy theo tốc độ tức thời (trước nhiễu) của từng điểm:
+ * 1 từ tốc độ chạy trở lên, giảm tuyến tính khi chậm hơn, sàn MIN_DYNAMICS.
+ */
+function receiverDynamics(points: readonly TrackPoint[]): number[] {
+  const n = points.length;
+  const out = new Array<number>(n).fill(1);
+  for (let i = 0; i < n; i += 1) {
+    const a = points[Math.max(0, i - 1)]!;
+    const b = points[Math.min(n - 1, i + 1)]!;
+    const dt = (b.time.getTime() - a.time.getTime()) / 1000;
+    const speed = dt > 0 ? haversine(a, b) / dt : 0;
+    out[i] = Math.max(MIN_DYNAMICS, Math.min(1, speed / FULL_DYNAMICS_SPEED));
+  }
+  return out;
+}
+
+/** Vị trí dọc tuyến của từng trackpoint, để kẹp nhiễu theo cửa sổ. */
+export interface AlongTrack {
+  /** Quãng đường dọc tuyến của từng trackpoint, song song với `points`. */
+  pointDistances: readonly number[];
+  /** Quãng đường tích luỹ của từng điểm tuyến, song song với `originalRoute`. */
+  routeDistances: readonly number[];
+  /**
+   * Ngưỡng kéo về riêng từng điểm, mét — lấy giá trị nhỏ hơn giữa ngưỡng này
+   * và ngưỡng của môi trường. Dùng khi tuyến tham chiếu đã lệch khỏi tim
+   * đường (quỹ đạo người trên vỉa hè) và nhiễu chỉ còn phần hành lang còn lại.
+   */
+  maxOffsets?: readonly number[];
+}
+
+/** Lề cửa sổ tìm đoạn tuyến lân cận khi kẹp, mét. */
+const CLAMP_WINDOW_MARGIN = 50;
+
 export interface NoiseResult {
   points: TrackPoint[];
   /** Số điểm bị kéo về vì vượt ngưỡng khoảng cách tới đường gốc. */
@@ -167,6 +214,9 @@ export interface NoiseResult {
  * tục duy nhất, nên không có bước nhảy vị trí ở ranh giới hai đoạn đường.
  *
  * `maxOffsetMeters` truyền tường minh sẽ ghi đè `maxOffset` trong tham số.
+ *
+ * `alongTrack` cho biết vị trí dọc tuyến của từng trackpoint; có nó thì phép kẹp
+ * chỉ xét đoạn tuyến lân cận thay vì quét cả tuyến.
  */
 export function addGpsNoise(
   points: readonly TrackPoint[],
@@ -174,6 +224,7 @@ export function addGpsNoise(
   rng: Rng,
   originalRoute: readonly GeoPoint[],
   maxOffsetMeters?: number,
+  alongTrack?: AlongTrack,
 ): NoiseResult {
   const n = points.length;
   if (n === 0) return { points: [], clampedCount: 0 };
@@ -210,21 +261,51 @@ export function addGpsNoise(
   // OU đơn vị (độ lệch chuẩn dừng 1) rồi nhân biên độ cục bộ. Quá trình OU
   // tuyến tính theo σ nên với tham số đồng nhất kết quả trùng với sinh thẳng
   // ở độ lệch chuẩn đó.
+  //
+  // Mỗi chuỗi rút từ một luồng ngẫu nhiên riêng. Rút nối tiếp từ một luồng
+  // thì chuỗi sau bắt đầu ở chỗ chuỗi trước dừng — số điểm đổi một chút (vòng
+  // hiệu chỉnh cắt bớt tuyến) là toàn bộ nhiễu đổi theo, quãng đường đo được
+  // nhảy lung tung và vòng hiệu chỉnh không hội tụ. Luồng riêng thì phần đầu
+  // mỗi chuỗi giữ nguyên khi n đổi.
+  const streamRng = (): Rng => createRng(Math.floor(rng.next() * 4294967296));
+  const alongRng = streamRng();
+  const crossRng = streamRng();
+  const verticalRng = streamRng();
+  const bumpCrossRng = streamRng();
+  const bumpAlongRng = streamRng();
+
   const unitParams = fromPhysical(correlationTime, 1);
-  const along = generateOUSeries(n, 1, unitParams, rng).map((v, i) => v * alongSdAt(i));
-  const cross = generateOUSeries(n, 1, unitParams, rng).map((v, i) => v * crossSdAt(i));
+  const along = generateOUSeries(n, 1, unitParams, alongRng).map((v, i) => v * alongSdAt(i));
+  const cross = generateOUSeries(n, 1, unitParams, crossRng).map((v, i) => v * crossSdAt(i));
   // Nhiễu độ cao trôi chậm hơn nhiễu ngang; giữ đơn giản vì bộ lọc
   // Savitzky–Golay sẽ làm mượt phần lớn nó trước khi tới file.
-  const vertical = generateOUSeries(n, 1, fromPhysical(correlationTime * 2.5, verticalRms), rng);
+  const vertical = generateOUSeries(
+    n,
+    1,
+    fromPhysical(correlationTime * 2.5, verticalRms),
+    verticalRng,
+  );
 
   // Cú nảy chủ yếu lên thành phần ngang trục; phần dọc trục nhỏ hơn nhiều.
+  //
+  // Biên độ giảm khi di chuyển chậm: bộ lọc trong máy thu dùng mô hình động
+  // lực — đi bộ, đứng nghỉ thì nó không tin một cú nhảy vài mét trong một
+  // giây và nuốt gần hết. Giữ nguyên biên độ ở tốc độ đi bộ thì mỗi giờ hai
+  // chục cú nảy cộng thêm 15–20% quãng đường đo được, điều mà file thật của
+  // người đi bộ không có.
+  const dynamics = receiverDynamics(points);
   const rateAt = (i: number): number => paramsAt(i).multipathRate;
-  const bumpCross = generateMultipath(n, rateAt, (i) => paramsAt(i).multipathMagnitude, rng);
+  const bumpCross = generateMultipath(
+    n,
+    rateAt,
+    (i) => paramsAt(i).multipathMagnitude * dynamics[i]!,
+    bumpCrossRng,
+  );
   const bumpAlong = generateMultipath(
     n,
     rateAt,
-    (i) => paramsAt(i).multipathMagnitude / paramsAt(i).crossTrackRatio,
-    rng,
+    (i) => (paramsAt(i).multipathMagnitude / paramsAt(i).crossTrackRatio) * dynamics[i]!,
+    bumpAlongRng,
   );
 
   // Làm mượt **trôi nền**, rồi mới cộng cú nảy lên trên.
@@ -271,8 +352,27 @@ export function addGpsNoise(
     }
 
     // Ràng buộc biên độ: nhiễu không được đẩy điểm ra khỏi mặt đường.
-    const limit = maxOffsetMeters ?? paramsAt(i).maxOffset ?? DEFAULT_MAX_OFFSET;
-    const deviation = distanceToPolyline(moved, originalRoute);
+    //
+    // Điểm gốc `p` nằm trên tuyến, nên khoảng cách tới tuyến không vượt quá độ
+    // dời: dời chưa tới ngưỡng thì khỏi đo. Phần lớn điểm rơi vào trường hợp
+    // này, và phép đo là bước đắt nhất của cả chuỗi sinh.
+    const baseLimit = maxOffsetMeters ?? paramsAt(i).maxOffset ?? DEFAULT_MAX_OFFSET;
+    const pointLimit = alongTrack?.maxOffsets?.[i];
+    const limit = pointLimit === undefined ? baseLimit : Math.min(baseLimit, pointLimit);
+    let deviation = offsetDistance;
+    if (offsetDistance > limit) {
+      const d = alongTrack?.pointDistances[i];
+      deviation =
+        alongTrack && d !== undefined
+          ? distanceToPolylineRange(
+              moved,
+              originalRoute,
+              alongTrack.routeDistances,
+              d - offsetDistance - CLAMP_WINDOW_MARGIN,
+              d + offsetDistance + CLAMP_WINDOW_MARGIN,
+            )
+          : distanceToPolyline(moved, originalRoute);
+    }
     if (deviation > limit) {
       clampedCount += 1;
       const scale = limit / deviation;

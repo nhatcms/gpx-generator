@@ -106,17 +106,33 @@ export function calculateGain(
 export function calculateGrades(
   elevations: readonly number[],
   distances: readonly number[],
+  baselineMeters = 0,
 ): number[] {
   const n = elevations.length;
   const out: number[] = new Array(n).fill(0);
 
+  // Với baseline, sai phân lấy giữa hai điểm cách nhau khoảng `baselineMeters`
+  // thay vì hai điểm kề nhau: trên tuyến chia đều 2m, sai phân điểm kề khuếch
+  // đại phần nhiễu còn sót sau làm mượt thành độ dốc giật cục.
+  const half = baselineMeters / 2;
+  let lo = 0;
+  let hi = 0;
+
   for (let i = 0; i < n; i += 1) {
-    // Sai phân trung tâm, lùi về sai phân một phía ở hai đầu.
-    const lo = Math.max(0, i - 1);
-    const hi = Math.min(n - 1, i + 1);
-    const run = distances[hi]! - distances[lo]!;
+    if (half > 0) {
+      while (lo < i && distances[i]! - distances[lo]! > half) lo += 1;
+      if (hi < i) hi = i;
+      while (hi < n - 1 && distances[hi + 1]! - distances[i]! <= half) hi += 1;
+    } else {
+      // Sai phân trung tâm, lùi về sai phân một phía ở hai đầu.
+      lo = Math.max(0, i - 1);
+      hi = Math.min(n - 1, i + 1);
+    }
+    const a = half > 0 && lo === hi ? Math.max(0, i - 1) : lo;
+    const b = half > 0 && lo === hi ? Math.min(n - 1, i + 1) : hi;
+    const run = distances[b]! - distances[a]!;
     if (run > 0.5) {
-      out[i] = (elevations[hi]! - elevations[lo]!) / run;
+      out[i] = (elevations[b]! - elevations[a]!) / run;
     }
   }
   return out;

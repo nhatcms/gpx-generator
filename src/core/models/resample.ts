@@ -3,6 +3,8 @@ import type { Stop } from './stops';
 
 export interface ResampleResult {
   points: TrackPoint[];
+  /** Quãng đường dọc tuyến của từng điểm, song song với `points`. */
+  distances: number[];
   /** Biên của từng khoảng dừng, theo chỉ số trong `points`. */
   stopIntervals: StopInterval[];
   /** Thời gian di chuyển (không tính dừng), giây. */
@@ -60,10 +62,11 @@ export function resampleToIntegerSeconds(
   stops: readonly Stop[] = [],
 ): ResampleResult {
   const points: TrackPoint[] = [];
+  const distances: number[] = [];
   const stopIntervals: StopInterval[] = [];
 
   if (route.length === 0) {
-    return { points, stopIntervals, movingTime: 0, elapsedTime: 0 };
+    return { points, distances, stopIntervals, movingTime: 0, elapsedTime: 0 };
   }
 
   // startTime phải là giây tròn, nếu không toàn bộ lưới lệch đi một phần giây.
@@ -90,6 +93,7 @@ export function resampleToIntegerSeconds(
       elevation: p.elevation,
       time: new Date(startMs + seconds * 1000),
     });
+    distances.push(distance);
   };
 
   // Điểm đầu tại giây 0.
@@ -133,11 +137,8 @@ export function resampleToIntegerSeconds(
         continue;
       }
 
-      const speed = Math.max(0.1, speedAt(d));
-
       // Quãng đường còn lại tới mốc giây kế tiếp hoặc tới cuối đoạn.
       const timeToNextTick = nextTick - t;
-      const distanceToNextTick = speed * timeToNextTick;
       const remaining = segmentLength - covered;
 
       // Dừng kế tiếp nằm trong phần còn lại của đoạn?
@@ -145,6 +146,15 @@ export function resampleToIntegerSeconds(
       const distanceToStop = nextStop
         ? nextStop.distance - (from.distance + covered)
         : Number.POSITIVE_INFINITY;
+
+      // Tốc độ lấy ở giữa bước (phương pháp trung điểm), không ở đầu bước:
+      // khi đang phanh trước điểm dừng, tốc độ đầu bước lớn hơn tốc độ thật
+      // trong cả bước — đi quá xa, tới điểm dừng sớm rồi đứng yên phần giây
+      // còn lại, và tốc độ trung bình giây đó tụt mạnh hơn khả năng phanh.
+      const probe = Math.max(0.1, speedAt(d));
+      const probeStep = Math.min(probe * timeToNextTick, remaining, distanceToStop);
+      const speed = Math.max(0.1, speedAt(d + probeStep / 2));
+      const distanceToNextTick = speed * timeToNextTick;
 
       const step = Math.min(distanceToNextTick, remaining, distanceToStop);
 
@@ -172,7 +182,7 @@ export function resampleToIntegerSeconds(
   const elapsedTime = points.length > 0 ? points.length - 1 : 0;
   void totalDistance;
 
-  return { points, stopIntervals, movingTime, elapsedTime };
+  return { points, distances, stopIntervals, movingTime, elapsedTime };
 }
 
 /**

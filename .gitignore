@@ -1,6 +1,7 @@
 node_modules/
 dist/
 .cache/
+*.tsbuildinfo
 *.local
 .DS_Store
 

@@ -17,7 +17,10 @@ export interface AutoRouteInput {
 }
 
 export interface AutoRouteOutcome {
+  /** Waypoint của một vòng. */
   waypoints: GeoPoint[];
+  /** Số vòng chạy lặp lại. */
+  laps: number;
   warnings: string[];
 }
 
@@ -49,7 +52,7 @@ export function useAutoRoute(
           signal: controller.signal,
         });
         if (controller.signal.aborted) return null;
-        return { waypoints: result.waypoints, warnings: result.warnings };
+        return { waypoints: result.waypoints, laps: result.laps, warnings: result.warnings };
       } catch (err) {
         if (controller.signal.aborted) return null;
         if (err instanceof Error && err.name === 'AbortError') return null;

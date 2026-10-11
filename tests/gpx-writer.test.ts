@@ -31,6 +31,7 @@ const cluetrustDevice: DeviceProfile = {
   recordsTemperature: true,
   coordinatePrecision: 6,
   simplifyTolerance: 1,
+  maxGapSeconds: 1,
 };
 
 describe('writeGpx — cấu trúc cơ bản', () => {

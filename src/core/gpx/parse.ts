@@ -45,7 +45,12 @@ export function parseGpx(xml: string): ParsedGpx {
 
       const time = /<time>([^<]+)<\/time>/.exec(body);
       if (time) {
-        const parsed = new Date(time[1]!);
+        // Chuẩn GPX quy định thời gian là UTC. Thiếu hậu tố múi giờ thì
+        // `new Date` hiểu là giờ máy đang chạy — file nhập trên máy giờ Việt
+        // Nam sẽ lệch 7 tiếng.
+        const text = time[1]!.trim();
+        const hasZone = /(?:Z|[+-]\d{2}:?\d{2})$/i.test(text);
+        const parsed = new Date(hasZone || !text.includes('T') ? text : `${text}Z`);
         if (!Number.isNaN(parsed.getTime())) point.time = parsed;
       }
     }

@@ -50,6 +50,39 @@ function rdpSegment(
  * trùng nhau, RDP sẽ thấy chúng "nằm trên đường thẳng" và bỏ sạch, xoá luôn
  * bằng chứng của khoảng dừng và làm Strava tính sai moving time.
  */
+/**
+ * Chèn lại điểm gốc vào chuỗi đã thinning để không khoảng nào giữa hai điểm
+ * liên tiếp dài quá `maxGapSeconds`. `thinned` phải là dãy con (cùng đối
+ * tượng) của `original`.
+ */
+export function enforceMaxGap(
+  original: readonly TrackPoint[],
+  thinned: readonly TrackPoint[],
+  maxGapSeconds: number,
+): TrackPoint[] {
+  if (maxGapSeconds <= 1) return [...original];
+  const kept = new Set(thinned);
+  const out: TrackPoint[] = [];
+  let lastKept: TrackPoint | null = null;
+  let lastSeen: TrackPoint | null = null;
+  const gap = (a: TrackPoint, b: TrackPoint): number =>
+    (b.time.getTime() - a.time.getTime()) / 1000;
+  for (const p of original) {
+    // Kiểm trước mọi điểm, kể cả điểm RDP giữ: tới được `p` mà vượt giới hạn
+    // thì giữ điểm ngay trước nó (còn trong giới hạn) rồi tính tiếp từ đó.
+    if (lastKept && lastSeen && lastSeen !== lastKept && gap(lastKept, p) > maxGapSeconds) {
+      out.push(lastSeen);
+      lastKept = lastSeen;
+    }
+    if (kept.has(p)) {
+      out.push(p);
+      lastKept = p;
+    }
+    lastSeen = p;
+  }
+  return out;
+}
+
 export function simplifyTrack(
   points: readonly TrackPoint[],
   toleranceMeters: number,

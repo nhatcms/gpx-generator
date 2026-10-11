@@ -152,3 +152,41 @@ export function distanceToPolyline(
   }
   return best;
 }
+
+/**
+ * Khoảng cách nhỏ nhất từ điểm tới phần polyline nằm trong khoảng quãng
+ * đường `[from, to]`, mét.
+ *
+ * `cumulative` là quãng đường tích luỹ song song với `line`. Dùng khi đã biết
+ * điểm thuộc đoạn nào của tuyến: quét cả tuyến cho mỗi trackpoint là O(n·m),
+ * trên marathon mất hàng chục giây. Chỉ xét đoạn lân cận còn có nghĩa đúng hơn
+ * ở tuyến đi–về: điểm phải nằm gần *đoạn của nó*, không phải gần chiều ngược lại.
+ */
+export function distanceToPolylineRange(
+  p: GeoPoint,
+  line: readonly GeoPoint[],
+  cumulative: readonly number[],
+  from: number,
+  to: number,
+): number {
+  const n = line.length;
+  if (n === 0) return Number.POSITIVE_INFINITY;
+  if (n === 1) return haversine(p, line[0]!);
+
+  // Đoạn đầu tiên có điểm cuối vượt `from`.
+  let lo = 0;
+  let hi = n - 1;
+  while (hi - lo > 1) {
+    const mid = (lo + hi) >> 1;
+    if (cumulative[mid]! <= from) lo = mid;
+    else hi = mid;
+  }
+
+  let best = Number.POSITIVE_INFINITY;
+  for (let i = Math.max(1, lo + 1); i < n; i += 1) {
+    const d = pointToSegmentDistance(p, line[i - 1]!, line[i]!);
+    if (d < best) best = d;
+    if (cumulative[i - 1]! > to) break;
+  }
+  return best;
+}

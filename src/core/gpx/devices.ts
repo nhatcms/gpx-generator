@@ -20,6 +20,13 @@ export interface DeviceProfile {
    * 0 nghĩa là thiết bị ghi đều, không thinning.
    */
   simplifyTolerance: number;
+  /**
+   * Khoảng thời gian tối đa giữa hai điểm ghi, giây. Đồng hồ ghi mỗi giây
+   * thì không bao giờ có khoảng trống; Smart Recording thưa nhất vài giây
+   * một điểm. Khoảng trống dài (RDP bỏ cả đoạn thẳng) bị nền tảng tập luyện
+   * coi là đứng yên: một file thật bị tính thiếu 4–5 phút di chuyển.
+   */
+  maxGapSeconds: number;
 }
 
 export interface DialectSpec {
@@ -64,6 +71,8 @@ export const DEVICES: Record<string, DeviceProfile> = {
     recordsTemperature: true,
     coordinatePrecision: 7,
     simplifyTolerance: 1,
+    // Chế độ ghi mỗi giây — mặc định của dòng Forerunner đời mới.
+    maxGapSeconds: 1,
   },
   wahooElemnt: {
     creator: 'WahooFitness',
@@ -72,6 +81,7 @@ export const DEVICES: Record<string, DeviceProfile> = {
     recordsTemperature: true,
     coordinatePrecision: 7,
     simplifyTolerance: 1,
+    maxGapSeconds: 1,
   },
   /**
    * Thiết bị cũ hơn lấy mẫu thông minh. sampleRate vẫn là 1: Smart Recording
@@ -85,6 +95,7 @@ export const DEVICES: Record<string, DeviceProfile> = {
     recordsTemperature: false,
     coordinatePrecision: 6,
     simplifyTolerance: 2.5,
+    maxGapSeconds: 8,
   },
 };
 

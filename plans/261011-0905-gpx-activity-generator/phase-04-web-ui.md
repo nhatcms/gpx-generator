@@ -1,7 +1,7 @@
 ---
 phase: 4
 title: Giao diện web — vẽ route, nhập tham số, xem trước
-status: pending
+status: done
 depends_on: [2, 3]
 owns:
   - src/App.tsx

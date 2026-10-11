@@ -2,7 +2,10 @@
  * Kiểm tra tiêu chí chấp nhận số 4 bằng số liệu thay vì bằng mắt:
  * không điểm nào lệch khỏi đường bộ gần nhất quá 15 mét.
  *
- *   ORS_API_KEY=... npm run check:deviation -- file.gpx
+ *   npm run check:deviation -- file.gpx
+ *
+ * ORS_API_KEY đọc từ .env.local (qua `tsx --env-file-if-exists`) hoặc từ
+ * biến môi trường đặt sẵn.
  *
  * Dùng dịch vụ Snap của OpenRouteService để tìm điểm gần nhất trên mạng
  * đường. Toàn bộ điểm mẫu đi trong một request duy nhất.
@@ -25,7 +28,10 @@ const SNAP_RADIUS_METERS = 300;
 
 const config = loadConfig();
 if (!config.orsApiKey) {
-  console.error('Thiếu ORS_API_KEY. Chạy: ORS_API_KEY=<khoá> npm run check:deviation -- <file.gpx>');
+  console.error(
+    'Thiếu ORS_API_KEY. Dán khoá vào ORS_API_KEY trong .env.local (xem .env.example) ' +
+      'hoặc chạy: ORS_API_KEY=<khoá> npm run check:deviation -- <file.gpx>',
+  );
   process.exit(1);
 }
 

@@ -1,4 +1,5 @@
 import type { ActivityMode } from '../core/types';
+import { getProfile } from '../core/activities';
 
 /** `hh:mm:ss` từ số giây. */
 export function formatDuration(totalSeconds: number): string {
@@ -53,7 +54,8 @@ export function formatSpeed(meters: number, seconds: number): string {
 
 /** Hiển thị nhịp độ theo đúng quy ước của từng môn. */
 export function formatTempo(mode: ActivityMode, meters: number, seconds: number): string {
-  if (mode === 'bike') return formatSpeed(meters, seconds);
+  // Xe đạp nói chuyện bằng km/h, người đi bằng chân nói chuyện bằng phút/km.
+  if (getProfile(mode).family === 'cycle') return formatSpeed(meters, seconds);
   return `${formatPace(paceFromDistance(meters, seconds))} /km`;
 }
 
@@ -99,11 +101,31 @@ export function toTimeInput(date: Date): string {
   return `${pad(date.getHours())}:${pad(date.getMinutes())}`;
 }
 
-/** Pace hợp lý cho chạy bộ: 2:30/km đến 12:00/km. */
+/** Nhịp độ có nằm trong khoảng hợp lý của môn không (theo hồ sơ môn). */
 export function isPaceReasonable(mode: ActivityMode, secondsPerKm: number): boolean {
-  if (mode === 'bike') {
-    const kmh = 3600 / secondsPerKm;
-    return kmh >= 8 && kmh <= 60;
-  }
-  return secondsPerKm >= 150 && secondsPerKm <= 720;
+  if (!(secondsPerKm > 0)) return false;
+  const [low, high] = getProfile(mode).reasonableSpeed;
+  const speed = 1000 / secondsPerKm;
+  // Sai số làm tròn ở biên (2:30/km nhập tay) không được tính là ngoài khoảng.
+  return speed >= low * 0.999 && speed <= high * 1.001;
+}
+
+/**
+ * Đọc pace gõ tay, giây mỗi km: "8:30", "8.30" hay "8,30" (phút:giây), hoặc
+ * "8" (phút tròn). Giây phải dưới 60. Sai định dạng thì `null`.
+ */
+export function parsePace(text: string): number | null {
+  const match = /^(\d{1,2})(?:[:.,](\d{1,2}))?$/.exec(text.trim());
+  if (!match) return null;
+  const minutes = Number(match[1]);
+  const seconds = match[2] === undefined ? 0 : Number(match[2]);
+  if (seconds > 59) return null;
+  const total = minutes * 60 + seconds;
+  return total > 0 ? total : null;
+}
+
+/** Đọc tốc độ gõ tay, km/h: "18", "18.5", "18,5". Sai thì `null`. */
+export function parseSpeedKmh(text: string): number | null {
+  const value = Number(text.trim().replace(',', '.'));
+  return text.trim() !== '' && Number.isFinite(value) && value > 0 ? value : null;
 }

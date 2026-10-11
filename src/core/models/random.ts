@@ -7,13 +7,31 @@ export interface Rng {
 }
 
 /**
+ * Đưa hạt giống về số nguyên 32-bit.
+ *
+ * Số nguyên 32-bit (kể cả âm, kết quả của phép XOR trộn luồng) giữ cách quy
+ * đổi `>>> 0` cũ để file cũ tái lập được. Số khác (thập phân, quá lớn) được
+ * băm FNV-1a trên biểu diễn chuỗi thay vì cắt — phép cắt cho 1,7 và 1 cùng
+ * một chuỗi.
+ */
+function normalizeSeed(seed: number): number {
+  if (Number.isInteger(seed) && seed >= -2147483648 && seed < 4294967296) return seed >>> 0;
+  let hash = 0x811c9dc5;
+  for (const ch of String(seed)) {
+    hash ^= ch.charCodeAt(0);
+    hash = Math.imul(hash, 0x01000193) >>> 0;
+  }
+  return hash;
+}
+
+/**
  * mulberry32 — nhỏ, nhanh, chất lượng thống kê đủ tốt cho mô phỏng này.
  *
  * Dùng PRNG có hạt giống thay vì Math.random() để test tái lập được, để người
  * dùng tạo lại đúng file cũ bằng cách nhập lại hạt giống, và để gỡ lỗi dễ hơn.
  */
 export function createRng(seed: number): Rng {
-  let state = seed >>> 0;
+  let state = normalizeSeed(seed);
 
   const next = (): number => {
     state = (state + 0x6d2b79f5) >>> 0;

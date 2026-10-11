@@ -1,6 +1,7 @@
 import type { GeoPoint, RoutePoint } from '../../core/types';
 import { ElevationError, type ElevationProvider } from './types';
 import { elevationGridKey, MemoryCache, type CacheStore } from '../cache';
+import { RateLimiter, abortableSleep, abortError, isAbortError } from '../rate-limiter';
 
 interface OpenTopoResponse {
   status: string;
@@ -14,15 +15,43 @@ export interface OpenTopoOptions {
   fallbackDataset?: string;
   /** Public API giới hạn 100 điểm mỗi request. */
   batchSize?: number;
-  /** Độ trễ giữa các batch để tôn trọng rate limit, ms. */
+  /**
+   * Khoảng cách tối thiểu giữa hai request, ms. Chỉ đặt khi cần bộ giới hạn
+   * riêng (test); bỏ trống thì dùng bộ giới hạn chung của module.
+   */
   batchDelayMs?: number;
+  /** Bộ giới hạn tốc độ; mặc định là `OPENTOPO_RATE_LIMITER` dùng chung. */
+  rateLimiter?: RateLimiter;
+  /** Thời gian chờ trước lần thử lại đầu tiên khi gặp 429, ms. Nhân đôi mỗi lần. */
+  retryBaseMs?: number;
   gridSize?: number;
   cache?: CacheStore;
   fetchFn?: typeof fetch;
 }
 
-const sleep = (ms: number): Promise<void> =>
-  new Promise((resolve) => setTimeout(resolve, ms));
+/**
+ * Bộ giới hạn chung cấp module: public API cho 1 request/giây **trên mỗi
+ * client**, nên mọi provider trong cùng trang phải xếp chung một hàng. Mỗi
+ * lần tìm đường tạo provider mới; nếu mỗi provider tự giới hạn thì hai lần
+ * chạy chồng nhau vẫn bắn hai request trong cùng một giây.
+ */
+export const OPENTOPO_RATE_LIMITER = new RateLimiter(1100);
+
+/** Số lần thử lại khi gặp 429. */
+const MAX_RATE_LIMIT_RETRIES = 3;
+/** Retry-After dài hơn mức này nghĩa là hết quota ngày, thử lại vô ích. */
+const MAX_RETRY_AFTER_MS = 60_000;
+
+interface GridCell {
+  /** Điểm đại diện cho ô lưới — điểm đầu tiên rơi vào ô. */
+  point: GeoPoint;
+  /** Khoá cache theo dataset chính. */
+  key: string;
+  /** Khoá cache theo dataset dự phòng, nếu có. */
+  fallbackKey: string | null;
+  /** Mọi chỉ số đầu vào rơi vào ô này. */
+  indices: number[];
+}
 
 export class OpenTopoDataProvider implements ElevationProvider {
   readonly name = 'opentopodata';
@@ -31,7 +60,8 @@ export class OpenTopoDataProvider implements ElevationProvider {
   private readonly baseUrl: string;
   private readonly dataset: string;
   private readonly fallbackDataset: string | undefined;
-  private readonly batchDelayMs: number;
+  private readonly limiter: RateLimiter;
+  private readonly retryBaseMs: number;
   private readonly gridSize: number;
   private readonly cache: CacheStore;
   private readonly fetchFn: typeof fetch;
@@ -41,27 +71,54 @@ export class OpenTopoDataProvider implements ElevationProvider {
     this.dataset = options.dataset;
     this.fallbackDataset = options.fallbackDataset;
     this.batchSize = options.batchSize ?? 100;
-    this.batchDelayMs = options.batchDelayMs ?? 1100;
+    this.limiter =
+      options.rateLimiter ??
+      (options.batchDelayMs !== undefined
+        ? new RateLimiter(options.batchDelayMs)
+        : OPENTOPO_RATE_LIMITER);
+    this.retryBaseMs = options.retryBaseMs ?? 1100;
     this.gridSize = options.gridSize ?? 0.0005;
     this.cache = options.cache ?? new MemoryCache();
     this.fetchFn = options.fetchFn ?? globalThis.fetch.bind(globalThis);
   }
 
-  private async fetchBatch(points: readonly GeoPoint[], dataset: string): Promise<number[]> {
+  private async fetchBatch(
+    points: readonly GeoPoint[],
+    dataset: string,
+    signal?: AbortSignal,
+  ): Promise<number[]> {
     const locations = points.map((p) => `${p.lat},${p.lon}`).join('|');
-    const response = await this.fetchFn(`${this.baseUrl}/v1/${dataset}`, {
-      method: 'POST',
-      headers: { 'Content-Type': 'application/json' },
-      body: JSON.stringify({ locations }),
-    });
 
-    if (response.status === 429) {
-      throw new ElevationError(
-        'Đã hết hạn mức truy vấn độ cao trong ngày (API công cộng cho 1000 điểm/ngày). ' +
-          'Thử lại vào ngày mai — kết quả đã hỏi đều nằm trong cache nên không mất.',
-        'RateLimited',
+    let response: Response;
+    for (let attempt = 0; ; attempt += 1) {
+      await this.limiter.acquire(signal);
+      response = await this.fetchFn(`${this.baseUrl}/v1/${dataset}`, {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ locations }),
+        ...(signal ? { signal } : {}),
+      });
+      if (response.status !== 429) break;
+
+      // 429 thường là vượt giới hạn theo giây (hai tab, hai lần chạy chồng
+      // nhau) — chờ rồi thử lại. Chỉ khi thử lại vẫn hỏng, hoặc server bảo
+      // chờ quá lâu, mới kết luận là hết quota ngày.
+      const retryAfter = Number(response.headers?.get('Retry-After') ?? Number.NaN) * 1000;
+      if (attempt >= MAX_RATE_LIMIT_RETRIES || retryAfter > MAX_RETRY_AFTER_MS) {
+        throw new ElevationError(
+          'Dịch vụ độ cao vẫn từ chối sau nhiều lần thử lại — nhiều khả năng đã hết hạn ' +
+            'mức truy vấn trong ngày (API công cộng cho 1000 điểm/ngày). Thử lại vào ngày ' +
+            'mai — kết quả đã hỏi đều nằm trong cache nên không mất.',
+          'RateLimited',
+        );
+      }
+      const backoff = this.retryBaseMs * 2 ** attempt;
+      await abortableSleep(
+        Number.isFinite(retryAfter) ? Math.max(backoff, retryAfter) : backoff,
+        signal,
       );
     }
+
     if (!response.ok) {
       throw new ElevationError(
         `Dịch vụ độ cao trả lỗi HTTP ${response.status}.`,
@@ -88,55 +145,92 @@ export class OpenTopoDataProvider implements ElevationProvider {
     return results.map((r) => r.elevation ?? Number.NaN);
   }
 
-  async lookup(points: GeoPoint[]): Promise<number[]> {
-    const out: number[] = new Array(points.length).fill(Number.NaN);
-    const pending: { index: number; point: GeoPoint; key: string }[] = [];
+  /** Đọc cache cho một ô: dataset chính trước, rồi dataset dự phòng. */
+  private async cachedValue(cell: GridCell): Promise<number | null> {
+    const primary = await this.cache.get<number>('elevation', cell.key);
+    if (primary !== null && Number.isFinite(primary)) return primary;
+    if (cell.fallbackKey) {
+      const fallback = await this.cache.get<number>('elevation', cell.fallbackKey);
+      if (fallback !== null && Number.isFinite(fallback)) return fallback;
+    }
+    return null;
+  }
 
-    // Cache theo lưới: hai lần chạy cùng một tuyến dùng lại hoàn toàn.
+  async lookup(points: GeoPoint[], signal?: AbortSignal): Promise<number[]> {
+    if (signal?.aborted) throw abortError(signal);
+    const out: number[] = new Array(points.length).fill(Number.NaN);
+
+    // Gom điểm theo ô lưới trước khi gọi: các điểm cùng ô cho cùng một giá
+    // trị DEM, hỏi từng điểm là đốt quota vô ích (tuyến đi–về trùng gần hết ô).
+    const cells = new Map<string, GridCell>();
     for (let i = 0; i < points.length; i += 1) {
       const p = points[i]!;
       const key = elevationGridKey(p.lat, p.lon, this.gridSize, this.dataset);
-      const cached = await this.cache.get<number>('elevation', key);
-      if (cached !== null && Number.isFinite(cached)) {
-        out[i] = cached;
-      } else {
-        pending.push({ index: i, point: p, key });
+      let cell = cells.get(key);
+      if (!cell) {
+        cell = {
+          point: p,
+          key,
+          fallbackKey: this.fallbackDataset
+            ? elevationGridKey(p.lat, p.lon, this.gridSize, this.fallbackDataset)
+            : null,
+          indices: [],
+        };
+        cells.set(key, cell);
       }
+      cell.indices.push(i);
     }
+
+    // Cache theo lưới: hai lần chạy cùng một tuyến dùng lại hoàn toàn.
+    const all = [...cells.values()];
+    const cached = await Promise.all(all.map((cell) => this.cachedValue(cell)));
+    if (signal?.aborted) throw abortError(signal);
+
+    const pending: GridCell[] = [];
+    all.forEach((cell, k) => {
+      const value = cached[k];
+      if (value === null || value === undefined) {
+        pending.push(cell);
+      } else {
+        for (const index of cell.indices) out[index] = value;
+      }
+    });
 
     for (let start = 0; start < pending.length; start += this.batchSize) {
       const batch = pending.slice(start, start + this.batchSize);
+      const batchPoints = batch.map((cell) => cell.point);
 
+      let dataset = this.dataset;
       let elevations: number[];
       try {
-        elevations = await this.fetchBatch(
-          batch.map((b) => b.point),
-          this.dataset,
-        );
+        elevations = await this.fetchBatch(batchPoints, dataset, signal);
       } catch (err) {
-        // Ngoài vùng phủ của SRTM thì lùi về ASTER.
-        if (this.fallbackDataset && err instanceof ElevationError && err.code !== 'RateLimited') {
-          elevations = await this.fetchBatch(
-            batch.map((b) => b.point),
-            this.fallbackDataset,
-          );
+        // Ngoài vùng phủ của SRTM thì lùi về ASTER. Huỷ và hết quota thì không.
+        if (
+          this.fallbackDataset &&
+          !isAbortError(err) &&
+          err instanceof ElevationError &&
+          err.code !== 'RateLimited'
+        ) {
+          dataset = this.fallbackDataset;
+          elevations = await this.fetchBatch(batchPoints, dataset, signal);
         } else {
           throw err;
         }
       }
 
+      // Kết quả dự phòng ghi dưới khoá của dataset dự phòng — ghi dưới khoá
+      // chính sẽ trộn hai nguồn DEM khác nhau dưới cùng một tên.
+      const usedFallback = dataset !== this.dataset;
+      const writes: Promise<void>[] = [];
       for (let k = 0; k < batch.length; k += 1) {
-        const entry = batch[k]!;
+        const cell = batch[k]!;
         const value = elevations[k]!;
-        out[entry.index] = value;
-        if (Number.isFinite(value)) {
-          await this.cache.set('elevation', entry.key, value);
-        }
+        for (const index of cell.indices) out[index] = value;
+        const key = usedFallback ? cell.fallbackKey : cell.key;
+        if (key && Number.isFinite(value)) writes.push(this.cache.set('elevation', key, value));
       }
-
-      if (start + this.batchSize < pending.length && this.batchDelayMs > 0) {
-        await sleep(this.batchDelayMs);
-      }
+      await Promise.all(writes);
     }
 
     return out;

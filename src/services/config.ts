@@ -30,6 +30,12 @@ export interface ServiceConfig {
   elevationUrl: string;
   elevationDataset: string;
   elevationFallbackDataset: string;
+  /**
+   * Kiểu bản đồ vector (URL style MapLibre). Giá trị `raster` thì dùng ảnh nền
+   * `tileUrl` như cũ.
+   */
+  mapStyleUrl: string;
+  /** Ảnh nền raster, chỉ dùng khi `mapStyleUrl` là `raster`. */
   tileUrl: string;
   /** Khoảng cách lấy mẫu elevation dọc đường, mét. */
   elevationSampleSpacing: number;
@@ -54,6 +60,9 @@ export function loadConfig(): ServiceConfig {
       : str('VITE_ELEVATION_URL', 'https://api.opentopodata.org'),
     elevationDataset: str('VITE_ELEVATION_DATASET', 'srtm30m'),
     elevationFallbackDataset: str('VITE_ELEVATION_FALLBACK_DATASET', 'aster30m'),
+    // Mặc định ảnh nền OSM raster (`tileUrl`). Có thể đổi sang kiểu vector, vd.
+    // OpenFreeMap: https://tiles.openfreemap.org/styles/liberty (miễn phí, không cần key).
+    mapStyleUrl: str('VITE_MAP_STYLE_URL', 'raster'),
     // OSM tile chính thức: miễn phí, không cần API key. (CARTO Positron từng
     // dùng ở đây đã đổi chính sách, giờ bắt buộc API key kể cả free tier.)
     tileUrl: str(

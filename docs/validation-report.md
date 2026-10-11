@@ -79,9 +79,11 @@ phố cao tầng cũng có biểu đồ pace răng cưa như vậy.
 Cả hai con số đều có trong `GenerationSummary` (`paceVariability` và
 `paceVariabilityWithNoise`) để đối chiếu được với file thật ở cả hai mức.
 
-Tham số dao động OU được đặt ở biên độ 2% thay vì 3–6% như kế hoạch nêu, vì đo
-cho thấy độ dốc và hệ số mệt mỏi đã đóng góp phần lớn biến thiên; cộng thêm
-4–5% đẩy tổng vượt ngưỡng 8%.
+Tham số dao động OU dùng biên độ 3% (đầu dải 3–6% kế hoạch nêu), vì đo cho thấy
+độ dốc và hệ số mệt mỏi đã đóng góp phần lớn biến thiên; cộng thêm 4–5% đẩy
+tổng vượt ngưỡng 8%. (Bản trước của báo cáo ghi 2% — không khớp code.) Từ kế
+hoạch behavior-realism, đại lượng này bỏ qua 15 giây đầu và cuối buổi: tăng tốc
+từ đứng yên là chuyển động thật, không phải dao động tự nhiên.
 
 ## Tiêu chí 6 — elevation gain
 
@@ -209,6 +211,72 @@ chính xác thay vì ước lượng.
 Hệ quả thực tế: con số RMS tuyệt đối từ công cụ này chỉ nên dùng để **so sánh
 tương đối** giữa các file, không nên dùng làm giá trị tuyệt đối đưa thẳng vào
 preset mà không cân nhắc.
+
+## Cập nhật 2026-10-11 — kế hoạch behavior-realism
+
+Số đo sau khi sửa nền và thêm lớp chuyển động của người
+(`plans/261011-1257-behavior-realism/`), trên Node 24, máy dev:
+
+| Hạng mục | Trước | Sau |
+|---|---|---|
+| Sinh marathon (8,4k điểm route) | 38,9 s | 0,23 s |
+| Sinh 100km đạp xe | 38,7 s | 0,61 s |
+| Hội tụ: hạt giống chạm trần 8 vòng (25 hạt, nhiễu auto, có dừng) | 8/25 | 0/25 (2–6 vòng) |
+| Sai lệch quãng đường lớn nhất trong 25 hạt | 1,03% | 0,49% |
+| Đổi mật độ điểm đoạn dốc (2m ↔ 25m): lệch thời gian tới giữa tuyến | ~30% | < 3% |
+
+Lỗi đã sửa dẫn tới các con số trên:
+- Độ dốc, mặt đường, sinh trắc tra theo chỉ số điểm trên tuyến ORS không cách
+  đều → tra theo quãng đường trên tuyến đã chia đều 2m.
+- Bước kẹp nhiễu quét cả tuyến cho mỗi trackpoint (O(n·m)) → chỉ đo khi độ dời
+  vượt ngưỡng, và chỉ trong cửa sổ quanh vị trí của điểm.
+- Các chuỗi nhiễu rút nối tiếp một luồng ngẫu nhiên → mỗi chuỗi một luồng.
+- Tốc độ nền tính theo cả tuyến trong khi vòng hiệu chỉnh cắt bớt tuyến → hai
+  hệ số hiệu chỉnh kéo nhau; nay tính theo phần tuyến thật sự đi.
+- Điểm dừng tự chọn sát cuối tuyến lúc có lúc không qua các vòng hiệu chỉnh →
+  chặn ở 85% tuyến.
+- Test elevation gain chỉ đo một hạt giống (đạt nhờ may mắn): độ lệch gain
+  trung bình qua nhiều hạt giống ở preset openSky là khoảng +9–10%, cả trước và
+  sau thay đổi. Test nay đo trung vị qua 9 hạt giống với sai số max(10%, 5m).
+
+Chưa đo lại trên tuyến thật (cần khoá ORS): `check:deviation` với quỹ đạo người
+ở chế độ nhiễu tự động. Hành lang kẹp đặt ở 18m cho trục chính, 15m nơi khác,
+đo từ tim đường.
+
+## Đối chiếu với một file đã tải lên (2026-10-11)
+
+Một file sinh ra (chạy 4km quanh Công viên Thống Nhất, thiết bị Forerunner,
+lúc đó còn lọc RDP không giới hạn khoảng trống) được tải lên. Ứng dụng dự
+đoán và nền tảng hiện:
+
+| | Ứng dụng dự đoán | Nền tảng hiện |
+|---|---|---|
+| Quãng đường | 4,14 km | 3,96 km |
+| Thời gian di chuyển | 49:08 | 44:36 |
+| Tổng thời gian | 55:25 | 55:25 |
+| Leo dốc | 42 m | 4 m |
+
+Thử giả thuyết trên chính file đó:
+- **Quãng đường**: tổng thô 4,138km; đo trên vệt làm mượt 5 giây (nội suy về
+  1 Hz) ra 3,949km — khớp 0,3%. Rung GPS tần số cao không thành quãng đường.
+- **Thời gian di chuyển**: ngưỡng tốc độ đơn thuần không khớp (0,5 m/s cho
+  50:18). File có 117 khoảng trống ≥10 giây do RDP bỏ cả đoạn thẳng (tối đa
+  38 giây); coi khoảng trên 20 giây là đứng yên cho 44:09 — khớp 1%.
+- **Leo dốc**: độ cao trong file dao động 7–21m trên một công viên phẳng —
+  SRTM là mô hình bề mặt, có cả tán cây và nhà.
+
+Thay đổi theo đó (`src/core/measure.ts`):
+- Hiệu chỉnh và báo cáo theo phép đo trên (làm mượt 5 giây, ngưỡng đứng yên
+  theo môn, bỏ khoảng trống dài), không theo tổng thô.
+- Thiết bị ghi mỗi giây giữ đủ 1 Hz; Smart Recording tối đa 8 giây một điểm
+  — file không còn khoảng trống dài nên thời gian di chuyển không phụ thuộc
+  quy tắc khoảng trống.
+- Cửa sổ làm mượt độ cao DEM 100m → 400m.
+- Cú nảy đa đường giảm theo tốc độ (bộ lọc máy thu ở tốc độ đi bộ): ở tốc độ
+  leo núi, quãng đường đo được từng phồng 20% so với hình học tuyến.
+
+Đây là ước lượng từ **một** file, không phải thuật toán công bố. Cần thêm
+file đối chiếu (nhất là đạp xe, đi bộ) để chỉnh ngưỡng.
 
 ## Câu hỏi còn mở
 

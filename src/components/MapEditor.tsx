@@ -1,17 +1,21 @@
-import { useEffect, useRef, useCallback } from 'react';
+import { useEffect, useRef, useCallback, useState } from 'react';
 import {
   Map as MapLibreMap,
   Marker,
-  NavigationControl,
   ScaleControl,
   LngLatBounds,
   type GeoJSONSource,
   type MapMouseEvent,
+  type StyleSpecification,
 } from 'maplibre-gl';
 import type { Feature, FeatureCollection, LineString } from 'geojson';
 import type { GeoPoint, RoutePoint } from '../core/types';
+import { waypointInsertIndex } from '../state/waypoint-slot';
 import type { Bounds } from '../core/loop-planner';
-import { loadConfig } from '../services/config';
+import { loadConfig, type ServiceConfig } from '../services/config';
+import { ArrowUpIcon, MinusIcon, PlusIcon, ViewfinderCircleIcon } from '@heroicons/react/20/solid';
+import { Button } from '@/components/ui/button';
+import { Tooltip, TooltipContent, TooltipTrigger } from '@/components/ui/tooltip';
 
 interface MapEditorProps {
   waypoints: GeoPoint[];
@@ -21,14 +25,34 @@ interface MapEditorProps {
    * đoạn nào mạnh, đoạn nào nhẹ. null khi chưa sinh.
    */
   generatedTrack: readonly GeoPoint[] | null;
-  /** Vị trí đang trỏ trên biểu đồ, để làm nổi bật trên bản đồ. */
-  highlightIndex: number | null;
+  /** Toạ độ trackpoint đang trỏ trên biểu đồ, để làm nổi bật trên bản đồ. */
+  highlightPoint: GeoPoint | null;
+  /**
+   * Tăng giá trị này để yêu cầu khớp khung nhìn vào tuyến kế tiếp (sau khi
+   * nhập file). Ngoài ra bản đồ chỉ tự khớp khi tuyến xuất hiện lần đầu.
+   */
+  fitRequest: number;
   onAddWaypoint: (point: GeoPoint) => void;
   onMoveWaypoint: (index: number, point: GeoPoint) => void;
   onRemoveWaypoint: (index: number) => void;
   onInsertWaypoint: (index: number, point: GeoPoint) => void;
   /** Vùng đang xem đổi — nguồn cho chức năng tự vẽ tuyến trong vùng. */
   onViewChange: (bounds: Bounds) => void;
+  /**
+   * Yêu cầu bay tới một nơi (công viên vừa chọn). `token` đổi là bay, kể cả
+   * khi chọn lại đúng nơi cũ sau khi đã kéo bản đồ đi chỗ khác.
+   */
+  focus: MapFocus | null;
+}
+
+export interface MapFocus {
+  center: GeoPoint;
+  bounds?: Bounds;
+  /** Mức zoom khi chỉ có tâm (mặc định 16 — cỡ một công viên). */
+  zoom?: number;
+  /** false: nhảy thẳng tới, không bay (lúc mở app). */
+  animate?: boolean;
+  token: number;
 }
 
 const SNAPPED_SOURCE = 'snapped-route';
@@ -36,9 +60,34 @@ const DIRECT_SOURCE = 'direct-route';
 const GENERATED_SOURCE = 'generated-track';
 const HIGHLIGHT_SOURCE = 'highlight-point';
 
+/** Điểm cuối trùng điểm đầu (dưới 1m): vòng khép kín. */
+export function isClosedWaypoints(points: readonly GeoPoint[]): boolean {
+  const first = points[0];
+  const last = points[points.length - 1];
+  if (!first || !last || points.length < 3) return false;
+  return Math.abs(first.lat - last.lat) < 1e-5 && Math.abs(first.lon - last.lon) < 1e-5;
+}
+
 function currentBounds(map: MapLibreMap): Bounds {
   const b = map.getBounds();
   return { south: b.getSouth(), west: b.getWest(), north: b.getNorth(), east: b.getEast() };
+}
+
+/** Kiểu bản đồ vector theo cấu hình, hoặc ảnh nền raster khi đặt `raster`. */
+function mapStyle(config: ServiceConfig): string | StyleSpecification {
+  if (config.mapStyleUrl !== 'raster') return config.mapStyleUrl;
+  return {
+    version: 8,
+    sources: {
+      osm: {
+        type: 'raster',
+        tiles: [config.tileUrl],
+        tileSize: 256,
+        attribution: '© OpenStreetMap contributors',
+      },
+    },
+    layers: [{ id: 'osm', type: 'raster', source: 'osm' }],
+  };
 }
 
 /** TP.HCM làm vị trí mặc định. */
@@ -52,21 +101,66 @@ function lineFeature(points: readonly GeoPoint[]): Feature<LineString> {
   };
 }
 
+/** Dữ liệu bản đồ cần vẽ, đọc qua ref để handler `load` thấy giá trị mới nhất. */
+interface MapData {
+  waypoints: readonly GeoPoint[];
+  route: readonly RoutePoint[] | null;
+  generatedTrack: readonly GeoPoint[] | null;
+  highlightPoint: GeoPoint | null;
+}
+
+function geoJsonSource(map: MapLibreMap, id: string): GeoJSONSource | undefined {
+  return map.getSource(id) as GeoJSONSource | undefined;
+}
+
+/** Hai lớp đường: nét đứt nối waypoint khi chưa snap, nét liền khi đã snap. */
+function drawRoute(map: MapLibreMap, data: MapData): void {
+  // Khi chưa có đường đã snap, hiện các đoạn thẳng nối waypoint để người
+  // dùng thấy ngay rằng đường chưa bám vào lối đi thật.
+  geoJsonSource(map, DIRECT_SOURCE)?.setData(lineFeature(data.route ? [] : data.waypoints));
+  geoJsonSource(map, SNAPPED_SOURCE)?.setData(lineFeature(data.route ?? []));
+}
+
+function drawGenerated(map: MapLibreMap, data: MapData): void {
+  geoJsonSource(map, GENERATED_SOURCE)?.setData(lineFeature(data.generatedTrack ?? []));
+}
+
+function drawHighlight(map: MapLibreMap, data: MapData): void {
+  const point = data.highlightPoint;
+  const collection: FeatureCollection = {
+    type: 'FeatureCollection',
+    features: point
+      ? [
+          {
+            type: 'Feature',
+            properties: {},
+            geometry: { type: 'Point', coordinates: [point.lon, point.lat] },
+          },
+        ]
+      : [],
+  };
+  geoJsonSource(map, HIGHLIGHT_SOURCE)?.setData(collection);
+}
+
 export function MapEditor({
   waypoints,
   route,
   generatedTrack,
-  highlightIndex,
+  highlightPoint,
+  fitRequest,
   onAddWaypoint,
   onMoveWaypoint,
   onRemoveWaypoint,
   onInsertWaypoint,
   onViewChange,
+  focus,
 }: MapEditorProps): React.JSX.Element {
   const containerRef = useRef<HTMLDivElement>(null);
   const mapRef = useRef<MapLibreMap | null>(null);
   const markersRef = useRef<Marker[]>([]);
   const readyRef = useRef(false);
+  /** Góc xoay bản đồ — nút la bàn chỉ hiện khi đã xoay. */
+  const [bearing, setBearing] = useState(0);
 
   // Callback mới nhất, để handler gắn một lần vẫn gọi đúng phiên bản hiện tại.
   const handlers = useRef({
@@ -76,8 +170,48 @@ export function MapEditor({
     onAddWaypoint, onMoveWaypoint, onRemoveWaypoint, onInsertWaypoint, onViewChange,
   };
 
-  const routeRef = useRef<RoutePoint[] | null>(route);
-  routeRef.current = route;
+  // Dữ liệu mới nhất cho handler gắn một lần (load, click trên tuyến).
+  const dataRef = useRef<MapData>({ waypoints, route, generatedTrack, highlightPoint });
+  dataRef.current = { waypoints, route, generatedTrack, highlightPoint };
+
+  /**
+   * Khớp khung nhìn chỉ khi tuyến xuất hiện lần đầu (kể cả phiên khôi phục)
+   * hoặc sau khi nhập file. Khớp lại mỗi lần tuyến cập nhật thì mỗi lần kéo
+   * một điểm, bản đồ lại nhảy khỏi chỗ người dùng đang sửa.
+   */
+  const fitRef = useRef({ fitted: false, handledRequest: fitRequest });
+  const fitRequestRef = useRef(fitRequest);
+  fitRequestRef.current = fitRequest;
+
+  const fitIfNeeded = useCallback((map: MapLibreMap) => {
+    const current = dataRef.current.route;
+    if (!current || current.length < 2) return;
+    const state = fitRef.current;
+    if (state.fitted && state.handledRequest === fitRequestRef.current) return;
+    state.fitted = true;
+    state.handledRequest = fitRequestRef.current;
+
+    const bounds = new LngLatBounds();
+    for (const p of current) bounds.extend([p.lon, p.lat]);
+    map.fitBounds(bounds, { padding: 60, maxZoom: 16, duration: 400 });
+  }, []);
+
+  // Bay tới nơi được chọn. Vùng nhỏ không phóng quá mức 17 — vẫn thấy đường
+  // xung quanh để tự vẽ tuyến có chỗ đi.
+  useEffect(() => {
+    const map = mapRef.current;
+    if (!map || !focus) return;
+    const duration = focus.animate === false ? 0 : 800;
+    if (focus.bounds) {
+      const b = focus.bounds;
+      map.fitBounds(
+        new LngLatBounds([b.west, b.south], [b.east, b.north]),
+        { padding: 40, maxZoom: 17, duration },
+      );
+    } else {
+      map.flyTo({ center: [focus.center.lon, focus.center.lat], zoom: focus.zoom ?? 16, duration });
+    }
+  }, [focus]);
 
   useEffect(() => {
     if (!containerRef.current || mapRef.current) return;
@@ -85,23 +219,11 @@ export function MapEditor({
     const config = loadConfig();
     const map = new MapLibreMap({
       container: containerRef.current,
-      style: {
-        version: 8,
-        sources: {
-          osm: {
-            type: 'raster',
-            tiles: [config.tileUrl],
-            tileSize: 256,
-            attribution: '© OpenStreetMap contributors',
-          },
-        },
-        layers: [{ id: 'osm', type: 'raster', source: 'osm' }],
-      },
+      style: mapStyle(config),
       center: DEFAULT_CENTER,
       zoom: 14,
     });
 
-    map.addControl(new NavigationControl(), 'top-right');
     map.addControl(new ScaleControl(), 'bottom-left');
 
     map.on('load', () => {
@@ -152,16 +274,15 @@ export function MapEditor({
         },
       });
 
-      // Click vào đường đã snap chèn waypoint vào đúng vị trí đó.
+      // Click vào đường đã snap chèn waypoint vào giữa hai waypoint kẹp chỗ click.
       map.on('click', SNAPPED_SOURCE, (event: MapMouseEvent) => {
         event.preventDefault();
-        const snapped = routeRef.current;
+        const { route: snapped, waypoints: current } = dataRef.current;
         if (!snapped || snapped.length === 0) return;
 
         const { lng, lat } = event.lngLat;
-        const nearest = findNearestIndex(snapped, { lat, lon: lng });
-        const insertAt = estimateWaypointSlot(snapped, nearest);
-        handlers.current.onInsertWaypoint(insertAt, { lat, lon: lng });
+        const point = { lat, lon: lng };
+        handlers.current.onInsertWaypoint(waypointInsertIndex(snapped, current, point), point);
       });
 
       map.on('mouseenter', SNAPPED_SOURCE, () => {
@@ -172,8 +293,19 @@ export function MapEditor({
       });
 
       readyRef.current = true;
+
+      // Dữ liệu có thể đã về trước khi style nạp xong (phiên khôi phục, cache
+      // route) — effect lúc đó bỏ qua vì chưa sẵn sàng, nên vẽ bù ở đây.
+      const data = dataRef.current;
+      drawRoute(map, data);
+      drawGenerated(map, data);
+      drawHighlight(map, data);
+      fitIfNeeded(map);
+
       handlers.current.onViewChange(currentBounds(map));
     });
+
+    map.on('rotate', () => setBearing(map.getBearing()));
 
     map.on('moveend', () => {
       handlers.current.onViewChange(currentBounds(map));
@@ -192,7 +324,7 @@ export function MapEditor({
       mapRef.current = null;
       readyRef.current = false;
     };
-  }, []);
+  }, [fitIfNeeded]);
 
   // Vẽ lại marker khi danh sách waypoint đổi.
   useEffect(() => {
@@ -202,11 +334,21 @@ export function MapEditor({
     for (const marker of markersRef.current) marker.remove();
     markersRef.current = [];
 
-    waypoints.forEach((point, index) => {
+    // Vòng khép kín (điểm cuối trùng điểm 1 — vòng công viên, vòng tự vẽ):
+    // không vẽ marker cho điểm cuối. Vẽ thì số cuối đè lên đúng chỗ số 1 và
+    // người dùng không thấy điểm xuất phát đâu.
+    const closed = isClosedWaypoints(waypoints);
+    const visible = closed ? waypoints.slice(0, -1) : waypoints;
+    visible.forEach((point, index) => {
       const element = document.createElement('div');
-      element.className = 'waypoint-marker';
+      const isStart = index === 0;
+      element.className = isStart ? 'waypoint-marker start' : 'waypoint-marker';
       element.textContent = String(index + 1);
-      element.title = 'Kéo để di chuyển, click để xoá';
+      element.title = isStart
+        ? closed
+          ? 'Xuất phát và về đích — kéo để dời cả hai, click để xoá'
+          : 'Điểm xuất phát — kéo để di chuyển, click để xoá'
+        : 'Kéo để di chuyển, click để xoá';
 
       const marker = new Marker({ element, draggable: true })
         .setLngLat([point.lon, point.lat])
@@ -231,54 +373,23 @@ export function MapEditor({
   useEffect(() => {
     const map = mapRef.current;
     if (!map || !readyRef.current) return;
-
-    const direct = map.getSource(DIRECT_SOURCE) as GeoJSONSource | undefined;
-    const snapped = map.getSource(SNAPPED_SOURCE) as GeoJSONSource | undefined;
-    if (!direct || !snapped) return;
-
-    // Khi chưa có đường đã snap, hiện các đoạn thẳng nối waypoint để người
-    // dùng thấy ngay rằng đường chưa bám vào lối đi thật.
-    direct.setData(lineFeature(route ? [] : waypoints));
-    snapped.setData(lineFeature(route ?? []));
-
-    if (route && route.length > 1) {
-      const bounds = new LngLatBounds();
-      for (const p of route) bounds.extend([p.lon, p.lat]);
-      map.fitBounds(bounds, { padding: 60, maxZoom: 16, duration: 400 });
-    }
-  }, [route, waypoints]);
+    drawRoute(map, dataRef.current);
+    fitIfNeeded(map);
+  }, [route, waypoints, fitRequest, fitIfNeeded]);
 
   // Vệt GPS đã sinh.
   useEffect(() => {
     const map = mapRef.current;
     if (!map || !readyRef.current) return;
-    const source = map.getSource(GENERATED_SOURCE) as GeoJSONSource | undefined;
-    source?.setData(lineFeature(generatedTrack ?? []));
+    drawGenerated(map, dataRef.current);
   }, [generatedTrack]);
 
   // Điểm nổi bật theo vị trí chuột trên biểu đồ.
   useEffect(() => {
     const map = mapRef.current;
     if (!map || !readyRef.current) return;
-
-    const source = map.getSource(HIGHLIGHT_SOURCE) as GeoJSONSource | undefined;
-    if (!source) return;
-
-    const point = highlightIndex !== null && route ? route[highlightIndex] : undefined;
-    const collection: FeatureCollection = {
-      type: 'FeatureCollection',
-      features: point
-        ? [
-            {
-              type: 'Feature',
-              properties: {},
-              geometry: { type: 'Point', coordinates: [point.lon, point.lat] },
-            },
-          ]
-        : [],
-    };
-    source.setData(collection);
-  }, [highlightIndex, route]);
+    drawHighlight(map, dataRef.current);
+  }, [highlightPoint]);
 
   const handleKeyDown = useCallback((event: React.KeyboardEvent) => {
     if (event.key === 'Delete' || event.key === 'Backspace') {
@@ -288,40 +399,85 @@ export function MapEditor({
     }
   }, [waypoints.length]);
 
+  /** Khớp khung nhìn vào cả tuyến (nút điều khiển, không đợi tuyến đổi). */
+  const handleFitRoute = useCallback(() => {
+    const map = mapRef.current;
+    const current = route ?? waypoints;
+    if (!map || current.length === 0) return;
+    const bounds = new LngLatBounds();
+    for (const p of current) bounds.extend([p.lon, p.lat]);
+    map.fitBounds(bounds, { padding: 60, maxZoom: 16, duration: 400 });
+  }, [route, waypoints]);
+
   return (
-    <div
-      ref={containerRef}
-      className="map-editor"
-      tabIndex={0}
-      onKeyDown={handleKeyDown}
-      aria-label="Bản đồ vẽ tuyến đường"
-    />
+    <div className="relative">
+      <div
+        ref={containerRef}
+        className="h-[380px] w-full outline-none focus-visible:ring-[3px] focus-visible:ring-ring/50 focus-visible:ring-inset min-[900px]:h-[520px]"
+        tabIndex={0}
+        onKeyDown={handleKeyDown}
+        aria-label="Bản đồ vẽ tuyến đường"
+      />
+
+      <div className="absolute top-3 right-3 flex flex-col gap-2">
+        <div className="bg-card flex flex-col overflow-hidden rounded-lg border shadow-sm">
+          <MapControl label="Phóng to" onClick={() => mapRef.current?.zoomIn()}>
+            <PlusIcon />
+          </MapControl>
+          <div className="bg-border h-px" />
+          <MapControl label="Thu nhỏ" onClick={() => mapRef.current?.zoomOut()}>
+            <MinusIcon />
+          </MapControl>
+        </div>
+        <div className="bg-card flex flex-col overflow-hidden rounded-lg border shadow-sm">
+          <MapControl
+            label="Xem toàn bộ tuyến"
+            disabled={waypoints.length === 0}
+            onClick={handleFitRoute}
+          >
+            <ViewfinderCircleIcon />
+          </MapControl>
+        </div>
+        {Math.abs(bearing) > 0.5 && (
+          <div className="bg-card flex flex-col overflow-hidden rounded-lg border shadow-sm">
+            <MapControl label="Quay về hướng Bắc" onClick={() => mapRef.current?.resetNorth()}>
+              <ArrowUpIcon className="text-primary" style={{ transform: `rotate(${-bearing}deg)` }} />
+            </MapControl>
+          </div>
+        )}
+      </div>
+    </div>
   );
 }
 
-function findNearestIndex(route: readonly GeoPoint[], target: GeoPoint): number {
-  let best = 0;
-  let bestDist = Number.POSITIVE_INFINITY;
-  for (let i = 0; i < route.length; i += 1) {
-    const p = route[i]!;
-    const d = (p.lat - target.lat) ** 2 + (p.lon - target.lon) ** 2;
-    if (d < bestDist) {
-      bestDist = d;
-      best = i;
-    }
-  }
-  return best;
-}
-
-/**
- * Ước lượng chèn waypoint mới vào vị trí nào trong danh sách.
- *
- * Tuyến đã snap dày hơn danh sách waypoint nhiều, nên dùng tỉ lệ vị trí dọc
- * tuyến để suy ra khoảng waypoint tương ứng.
- */
-function estimateWaypointSlot(route: readonly RoutePoint[], routeIndex: number): number {
-  const last = route[route.length - 1];
-  if (!last || last.distance === 0) return 1;
-  const ratio = (route[routeIndex]?.distance ?? 0) / last.distance;
-  return Math.max(1, Math.round(ratio * 100) === 0 ? 1 : Math.ceil(ratio * 2));
+/** Một nút điều khiển bản đồ kiểu shadcn, tooltip hiện bên trái. */
+function MapControl({
+  label,
+  disabled = false,
+  onClick,
+  children,
+}: {
+  label: string;
+  disabled?: boolean;
+  onClick: () => void;
+  children: React.ReactNode;
+}): React.JSX.Element {
+  return (
+    <Tooltip>
+      <TooltipTrigger asChild>
+        <Button
+          type="button"
+          variant="ghost"
+          size="icon-sm"
+          className="rounded-none"
+          aria-label={label}
+          disabled={disabled}
+          onClick={onClick}
+        >
+          {children}
+        </Button>
+      </TooltipTrigger>
+      <TooltipContent side="left">{label}</TooltipContent>
+    </Tooltip>
+  );
 }

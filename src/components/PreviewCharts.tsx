@@ -1,15 +1,24 @@
 import { useEffect, useMemo, useRef } from 'react';
 import uPlot from 'uplot';
 import 'uplot/dist/uPlot.min.css';
-import type { Activity, ActivityMode, StopInterval } from '../core/types';
+import type { Activity, ActivityMode, GeoPoint, StopInterval } from '../core/types';
 import { haversine } from '../core/geo';
+import { getProfile } from '../core/activities';
 import { calculateGain } from '../core/models/elevation-smoothing';
 import { formatPace } from '../state/format';
+import { PresentationChartLineIcon } from '@heroicons/react/24/outline';
+import { Badge } from '@/components/ui/badge';
+import { Card, CardContent, CardHeader, CardTitle } from '@/components/ui/card';
 
 interface PreviewChartsProps {
   activity: Activity;
   stopIntervals: StopInterval[];
-  onHover: (index: number | null) => void;
+  /**
+   * Toạ độ trackpoint đang trỏ. Truyền toạ độ chứ không truyền chỉ số: chỉ số
+   * thuộc chuỗi trackpoint đã sinh, còn bản đồ giữ tuyến đã snap — hai mảng
+   * khác độ dài, tra chéo sẽ chỉ sai chỗ.
+   */
+  onHover: (point: GeoPoint | null) => void;
 }
 
 /** Hoạt động dài không cần vẽ đủ điểm — uPlot xử lý được nhưng tương tác chậm. */
@@ -46,7 +55,7 @@ function buildSeries(activity: Activity, mode: ActivityMode): Series {
     let value: number;
     if (seconds <= 0 || segment <= 0) {
       value = Number.NaN;
-    } else if (mode === 'bike') {
+    } else if (getProfile(mode).family === 'cycle') {
       value = (segment / 1000) / (seconds / 3600);
     } else {
       // Phút mỗi km. Giới hạn trên để lúc dừng không kéo trục ra vô tận.
@@ -86,7 +95,7 @@ export function PreviewCharts({
     if (!paceRef.current || !eleRef.current) return;
 
     const width = paceRef.current.clientWidth || 600;
-    const isBike = activity.mode === 'bike';
+    const isBike = getProfile(activity.mode).family === 'cycle';
 
     // Dải xám đánh dấu các khoảng dừng.
     const stopBands = stopIntervals
@@ -141,7 +150,9 @@ export function PreviewCharts({
           setCursor: [
             (u: uPlot) => {
               const idx = u.cursor.idx;
-              onHover(idx === null || idx === undefined ? null : (series.sourceIndex[idx] ?? null));
+              const source = idx === null || idx === undefined ? undefined : series.sourceIndex[idx];
+              const point = source === undefined ? undefined : activity.points[source];
+              onHover(point ? { lat: point.lat, lon: point.lon } : null);
             },
           ],
         },
@@ -161,8 +172,9 @@ export function PreviewCharts({
           { label: 'km' },
           {
             label: 'm',
-            stroke: '#1a73e8',
-            fill: 'rgba(26, 115, 232, 0.15)',
+            // Xám trung tính như biểu đồ độ cao của Strava, để cam chỉ dành cho pace.
+            stroke: '#8a939d',
+            fill: 'rgba(138, 147, 157, 0.22)',
             width: 1.5,
           },
         ],
@@ -186,28 +198,36 @@ export function PreviewCharts({
       paceChart.destroy();
       eleChart.destroy();
     };
-  }, [series, stopIntervals, activity.mode, onHover]);
+  }, [series, stopIntervals, activity, onHover]);
 
   return (
-    <div className="panel preview-charts">
-      <div className="chart-stats">
-        <span>
-          Leo dốc: <strong>{gain.toFixed(0)} m</strong>
-        </span>
-        <span>
-          Thấp nhất: <strong>{elevationRange.min.toFixed(0)} m</strong>
-        </span>
-        <span>
-          Cao nhất: <strong>{elevationRange.max.toFixed(0)} m</strong>
-        </span>
-        {series.sourceIndex.length < activity.points.length && (
-          <span className="hint">
-            (biểu đồ lấy mẫu thưa {series.sourceIndex.length}/{activity.points.length} điểm)
-          </span>
-        )}
-      </div>
-      <div ref={paceRef} />
-      <div ref={eleRef} />
-    </div>
+    <Card>
+      <CardHeader>
+        <CardTitle>
+          <PresentationChartLineIcon className="text-primary size-5" aria-hidden="true" />
+          Biểu đồ
+        </CardTitle>
+      </CardHeader>
+      <CardContent className="grid gap-3">
+        <div className="flex flex-wrap items-center gap-2">
+          <Badge variant="secondary">
+            Leo dốc: <strong className="tabular-nums">{gain.toFixed(0)} m</strong>
+          </Badge>
+          <Badge variant="muted">
+            Thấp nhất: <strong className="tabular-nums">{elevationRange.min.toFixed(0)} m</strong>
+          </Badge>
+          <Badge variant="muted">
+            Cao nhất: <strong className="tabular-nums">{elevationRange.max.toFixed(0)} m</strong>
+          </Badge>
+          {series.sourceIndex.length < activity.points.length && (
+            <span className="text-muted-foreground text-xs">
+              (biểu đồ lấy mẫu thưa {series.sourceIndex.length}/{activity.points.length} điểm)
+            </span>
+          )}
+        </div>
+        <div ref={paceRef} className="min-w-0" />
+        <div ref={eleRef} className="min-w-0" />
+      </CardContent>
+    </Card>
   );
 }

@@ -37,8 +37,12 @@ export const ROAD_DETOUR_FACTOR = 1.25;
 /** Số điểm trung gian trên vòng. Ba điểm đủ ép thành vòng, nhiều hơn dễ gấp khúc. */
 export const VIA_POINT_COUNT = 3;
 
-/** Tối đa số vòng lặp lại khi vùng đang xem quá nhỏ so với quãng đường. */
-export const MAX_LAPS = 4;
+/**
+ * Tối đa số vòng lặp lại khi vùng đang xem quá nhỏ so với quãng đường. Vòng
+ * lặp ghép phía client (không tốn lượt tìm đường) nên trần này chỉ để vòng
+ * không co lại thành vài chục mét.
+ */
+export const MAX_LAPS = 20;
 
 /** Dạng ngẫu nhiên của vòng — rút một lần, giữ nguyên qua các vòng hiệu chỉnh bán kính. */
 export interface LoopShape {
@@ -56,7 +60,10 @@ export interface LoopPlan {
   start: GeoPoint;
   radius: number;
   laps: number;
-  /** Danh sách waypoint hoàn chỉnh: xuất phát, các điểm trung gian, về xuất phát; lặp theo số vòng. */
+  /**
+   * Waypoint của **một** vòng: xuất phát, các điểm trung gian, về xuất phát.
+   * Số vòng tách riêng ở `laps` — tuyến lặp được ghép sau khi tìm đường một vòng.
+   */
   waypoints: GeoPoint[];
   /** Vùng không đủ chỗ cho quãng đường kể cả khi lặp MAX_LAPS vòng. */
   areaTooSmall: boolean;
@@ -207,10 +214,7 @@ export function planLoopWaypoints(options: PlanLoopOptions): LoopPlan {
     vias.push(clampToBounds(bounds, destination(center, angle, r)));
   }
 
-  const waypoints: GeoPoint[] = [start];
-  for (let lap = 0; lap < laps; lap += 1) {
-    waypoints.push(...vias, start);
-  }
+  const waypoints: GeoPoint[] = [start, ...vias, start];
 
   return { start, radius, laps, waypoints, areaTooSmall };
 }

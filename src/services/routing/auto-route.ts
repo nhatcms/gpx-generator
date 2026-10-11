@@ -26,10 +26,13 @@ export interface AutoRouteRequest {
 }
 
 export interface AutoRouteResult {
-  /** Waypoint của tuyến tốt nhất, để đưa vào trình vẽ như người dùng tự chấm. */
+  /** Waypoint của **một** vòng tốt nhất, để đưa vào trình vẽ như người dùng tự chấm. */
   waypoints: GeoPoint[];
-  /** Quãng đường engine đo được, mét. */
+  /** Tổng quãng đường (một vòng × số vòng) theo engine, mét. */
   distance: number;
+  /** Quãng đường một vòng theo engine, mét. */
+  lapDistance: number;
+  /** Số vòng chạy lặp lại trên tuyến — ghép phía client, không tìm đường lại. */
   laps: number;
   attempts: number;
   warnings: string[];
@@ -79,8 +82,13 @@ export async function planLoopRoute(
   let radius: number | undefined;
   let laps: number | undefined;
 
-  let best: { waypoints: GeoPoint[]; distance: number; laps: number; error: number } | null =
-    null;
+  let best: {
+    waypoints: GeoPoint[];
+    distance: number;
+    lapDistance: number;
+    laps: number;
+    error: number;
+  } | null = null;
   let areaTooSmall = false;
   let attempts = 0;
 
@@ -97,7 +105,8 @@ export async function planLoopRoute(
     areaTooSmall = areaTooSmall || plan.areaTooSmall;
     laps = plan.laps;
 
-    let distance: number;
+    // Chỉ tìm đường một vòng; tổng = một vòng × số vòng.
+    let lapDistance: number;
     try {
       const response = await routeWithCache(
         provider,
@@ -108,7 +117,7 @@ export async function planLoopRoute(
         },
         cache,
       );
-      distance = response.distance;
+      lapDistance = response.distance;
     } catch (err) {
       if (err instanceof RoutingError && SNAP_ERROR_CODES.has(err.code)) {
         // Một điểm rơi vào hồ, khu cấm… — rút dạng vòng khác và thử lại.
@@ -118,9 +127,10 @@ export async function planLoopRoute(
       throw err;
     }
 
+    const distance = lapDistance * plan.laps;
     const error = (distance - req.targetDistance) / req.targetDistance;
     if (!best || Math.abs(error) < Math.abs(best.error)) {
-      best = { waypoints: plan.waypoints, distance, laps: plan.laps, error };
+      best = { waypoints: plan.waypoints, distance, lapDistance, laps: plan.laps, error };
     }
     if (Math.abs(error) <= DISTANCE_TOLERANCE) break;
 
@@ -145,8 +155,8 @@ export async function planLoopRoute(
     );
   } else if (best.laps > 1) {
     warnings.push(
-      `Tuyến lặp ${best.laps} vòng giống nhau để đủ quãng đường trong vùng đang xem. ` +
-        'Thu nhỏ bản đồ nếu bạn muốn một vòng lớn hơn.',
+      `Tuyến chạy ${best.laps} vòng ${(best.lapDistance / 1000).toFixed(2)} km để đủ quãng đường ` +
+        'trong vùng đang xem. Thu nhỏ bản đồ nếu bạn muốn một vòng lớn hơn.',
     );
   }
   if (Math.abs(best.error) > DISTANCE_TOLERANCE) {
@@ -157,5 +167,12 @@ export async function planLoopRoute(
     );
   }
 
-  return { waypoints: best.waypoints, distance: best.distance, laps: best.laps, attempts, warnings };
+  return {
+    waypoints: best.waypoints,
+    distance: best.distance,
+    lapDistance: best.lapDistance,
+    laps: best.laps,
+    attempts,
+    warnings,
+  };
 }

@@ -1,3 +1,5 @@
+import type { WorkoutSpec } from './models/workout';
+
 /** Một điểm toạ độ, chưa có thời gian. */
 export interface GeoPoint {
   lat: number;
@@ -37,7 +39,19 @@ export interface TrackPoint extends GeoPoint {
   temperature?: number;
 }
 
-export type ActivityMode = 'run' | 'bike';
+/**
+ * Môn tập. Hành vi của từng môn nằm trong hồ sơ ở `core/activities`; `run`
+ * và `bike` giữ nguyên khoá cũ để phiên lưu và cache route cũ vẫn dùng được.
+ */
+export type ActivityMode =
+  | 'run'
+  | 'trail_run'
+  | 'walk'
+  | 'hike'
+  | 'bike'
+  | 'bike_road'
+  | 'bike_mtb'
+  | 'ebike';
 
 export interface Activity {
   mode: ActivityMode;
@@ -97,4 +111,18 @@ export interface ActivityParams {
   biometrics?: BiometricParams | undefined;
   /** Khối lượng người + xe, kg. Chỉ dùng cho mô hình đạp xe. */
   totalMassKg?: number;
+  /**
+   * Chiều lưu thông: xe đạp đi sát lề bên này. Mặc định bên phải (Việt Nam
+   * và phần lớn thế giới).
+   */
+  trafficSide?: 'right' | 'left';
+  /**
+   * Tắt lớp quỹ đạo người (đi trên tim đường, đổi tốc độ tức thì) — để đối
+   * chiếu với hành vi cũ. Mặc định bật.
+   */
+  disableHumanPath?: boolean;
+  /** Cấu trúc buổi tập. Thiếu thì là buổi đều như trước. */
+  workout?: WorkoutSpec | undefined;
+  /** Tăng tốc 300–500m cuối. Mặc định tắt. */
+  finishKick?: boolean | undefined;
 }

@@ -19,9 +19,20 @@ export function parseGeoJsonCoordinates(
   });
 }
 
+/**
+ * Profile ORS theo môn. Trail và leo núi dùng `foot-hiking` để được đưa vào
+ * đường mòn; đường trường, địa hình, xe điện có profile riêng ưu tiên đúng
+ * loại đường cho từng loại xe.
+ */
 export const ORS_PROFILES: Record<ActivityMode, string> = {
   run: 'foot-walking',
+  trail_run: 'foot-hiking',
+  walk: 'foot-walking',
+  hike: 'foot-hiking',
   bike: 'cycling-regular',
+  bike_road: 'cycling-road',
+  bike_mtb: 'cycling-mountain',
+  ebike: 'cycling-electric',
 };
 
 /**
@@ -216,6 +227,18 @@ export class OrsProvider implements RoutingProvider {
       );
     }
 
+    // ORS báo hết quota bằng 403 "Quota exceeded", không phải 429 — gộp chung
+    // với lỗi khoá thì người dùng đi sửa một khoá vẫn đúng.
+    if (status === 429 || /quota/i.test(error?.message ?? '')) {
+      return new RoutingError(
+        'OpenRouteService báo hết lượt cho khoá API này (gói miễn phí: 40 lượt/phút, ' +
+          '2000 lượt/ngày). Vượt giới hạn phút thì một phút sau tự hết; vẫn báo lỗi ' +
+          'sau vài phút là đã hết lượt trong ngày — đặt lại sau 24 giờ. Tuyến đã tìm ' +
+          'trước đó vẫn dùng được vì nằm trong cache.',
+        'RateLimited',
+      );
+    }
+
     if (status === 401 || status === 403) {
       return new RoutingError(
         'OpenRouteService từ chối khoá API. Kiểm tra ORS_API_KEY trong .env.local ' +
@@ -224,13 +247,6 @@ export class OrsProvider implements RoutingProvider {
       );
     }
 
-    if (status === 429) {
-      return new RoutingError(
-        'Đã chạm giới hạn truy vấn của OpenRouteService (gói miễn phí: 2000 lượt/ngày, ' +
-          '40 lượt/phút). Chờ một lúc rồi thử lại.',
-        'RateLimited',
-      );
-    }
 
     return new RoutingError(
       `Dịch vụ tìm đường báo lỗi: ${error?.message ?? `HTTP ${status}`}`,

@@ -1,7 +1,7 @@
 ---
 phase: 1
 title: Nền tảng dự án và lõi sinh GPX
-status: pending
+status: done
 depends_on: []
 owns:
   - package.json

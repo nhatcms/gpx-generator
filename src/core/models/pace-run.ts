@@ -39,12 +39,16 @@ const MAX_UPHILL_SLOWDOWN = 0.25;
  * Giữ nỗ lực không đổi thì tốc độ tỉ lệ nghịch với chi phí năng lượng mỗi mét,
  * trong khoảng mà giả định đó còn đúng.
  */
-export function runSpeedAtGrade(flatSpeed: number, grade: number): number {
+export function runSpeedAtGrade(
+  flatSpeed: number,
+  grade: number,
+  downhillCap = MAX_DOWNHILL_SPEEDUP,
+): number {
   const flatCost = minettiCost(0);
   const cost = minettiCost(grade);
   // Chi phí luôn dương trong miền đã kẹp, nhưng chặn dưới cho chắc.
   const ratio = flatCost / Math.max(cost, 0.1);
-  const bounded = Math.max(MAX_UPHILL_SLOWDOWN, Math.min(MAX_DOWNHILL_SPEEDUP, ratio));
+  const bounded = Math.max(MAX_UPHILL_SLOWDOWN, Math.min(downhillCap, ratio));
   return flatSpeed * bounded;
 }
 

@@ -1,11 +1,25 @@
-import { describe, it, expect } from 'vitest';
+import { describe, it, expect, vi, beforeEach, afterEach } from 'vitest';
 import {
   reducer,
   createInitialState,
   persistSession,
   restoreSession,
+  restoreParams,
   suggestName,
+  SESSION_VERSION,
+  type Action,
 } from '../src/state/store';
+import { RouteRunner, type RouteResolver, type ResolvedRoute } from '../src/hooks/route-runner';
+import { GenerationRunner, type WorkerLike } from '../src/hooks/generation-runner';
+import type {
+  GeneratedActivity,
+  GenerateRequest,
+  GenerateResponse,
+} from '../src/workers/protocol';
+import type { GeoPoint, RoutePoint } from '../src/core/types';
+import { DEVICES } from '../src/core/gpx/devices';
+import { NOISE_PRESETS } from '../src/core/models/gps-noise';
+import { AUTO_NOISE_PRESET } from '../src/core/models/road-environment';
 import {
   formatDuration,
   parseDuration,
@@ -195,6 +209,388 @@ describe('localStorage', () => {
       JSON.stringify({ waypoints: [], params: { startTime: 'không phải ngày' } }),
     );
     expect(Number.isNaN(restoreSession(storage).params.startTime.getTime())).toBe(false);
+  });
+});
+
+describe('localStorage — kiểm từng trường', () => {
+  function storageWith(payload: unknown): Storage {
+    const map = new Map<string, string>([['gpx-gen-session', JSON.stringify(payload)]]);
+    return {
+      getItem: (k: string) => map.get(k) ?? null,
+      setItem: (k: string, v: string) => void map.set(k, v),
+      removeItem: (k: string) => void map.delete(k),
+      clear: () => map.clear(),
+      key: () => null,
+      length: 0,
+    } as Storage;
+  }
+
+  it('phiên lưu mang version hiện tại', () => {
+    const map = new Map<string, string>();
+    const storage = {
+      getItem: (k: string) => map.get(k) ?? null,
+      setItem: (k: string, v: string) => void map.set(k, v),
+    } as Storage;
+    persistSession(createInitialState(), storage);
+    expect(JSON.parse(map.get('gpx-gen-session')!).version).toBe(SESSION_VERSION);
+  });
+
+  it('khoá thiết bị, preset nhiễu, môn không còn tồn tại thì về mặc định', () => {
+    const fallback = createInitialState();
+    const restored = restoreSession(
+      storageWith({
+        version: SESSION_VERSION,
+        waypoints: [],
+        params: {
+          mode: 'swim',
+          deviceKey: 'garminFenix99',
+          noisePreset: 'moonBase',
+          durationBasis: 'whenever',
+          targetDistance: -5,
+          targetDuration: 'một tiếng',
+          seed: 77,
+        },
+      }),
+    );
+    expect(restored.params.mode).toBe(fallback.params.mode);
+    expect(restored.params.deviceKey).toBe(fallback.params.deviceKey);
+    expect(restored.params.noisePreset).toBe(fallback.params.noisePreset);
+    expect(restored.params.durationBasis).toBe(fallback.params.durationBasis);
+    expect(restored.params.targetDistance).toBe(fallback.params.targetDistance);
+    expect(restored.params.targetDuration).toBe(fallback.params.targetDuration);
+    // Trường hợp lệ vẫn giữ.
+    expect(restored.params.seed).toBe(77);
+  });
+
+  it('giữ các giá trị hợp lệ, kể cả preset "auto" và preset cố định', () => {
+    for (const noisePreset of [AUTO_NOISE_PRESET, ...Object.keys(NOISE_PRESETS)]) {
+      const restored = restoreSession(
+        storageWith({ version: SESSION_VERSION, waypoints: [], params: { noisePreset } }),
+      );
+      expect(restored.params.noisePreset).toBe(noisePreset);
+    }
+    for (const deviceKey of Object.keys(DEVICES)) {
+      const restored = restoreSession(storageWith({ waypoints: [], params: { deviceKey } }));
+      expect(restored.params.deviceKey).toBe(deviceKey);
+    }
+    expect(restoreSession(storageWith({ params: { mode: 'bike' } })).params.mode).toBe('bike');
+  });
+
+  it('phiên cũ không có version vẫn đọc được', () => {
+    const restored = restoreSession(
+      storageWith({ waypoints: [{ lat: 10, lon: 106 }], params: { targetDistance: 4200 } }),
+    );
+    expect(restored.waypoints).toHaveLength(1);
+    expect(restored.params.targetDistance).toBe(4200);
+  });
+
+  it('phiên của phiên bản mới hơn bị bỏ qua', () => {
+    const restored = restoreSession(
+      storageWith({ version: SESSION_VERSION + 1, waypoints: [{ lat: 10, lon: 106 }], params: {} }),
+    );
+    expect(restored.waypoints).toEqual([]);
+  });
+
+  it('sinh trắc chỉ khôi phục số hợp lệ; rỗng thì tắt', () => {
+    expect(
+      restoreSession(storageWith({ params: { biometrics: {} } })).params.biometrics,
+    ).toBeUndefined();
+    expect(
+      restoreSession(storageWith({ params: { biometrics: { averageHeartRate: 'x' } } })).params
+        .biometrics,
+    ).toBeUndefined();
+    expect(
+      restoreSession(storageWith({ params: { biometrics: { averageCadence: 86, maxHeartRate: -1 } } }))
+        .params.biometrics,
+    ).toEqual({ averageCadence: 86 });
+  });
+
+  it('restoreParams không bao giờ ném với đầu vào rác', () => {
+    const fallback = createInitialState().params;
+    for (const junk of [null, 5, 'abc', [], { mode: null, seed: Infinity, startTime: 12 }]) {
+      const params = restoreParams(junk, fallback);
+      expect(params.startTime).toBeInstanceOf(Date);
+      expect(Number.isFinite(params.seed)).toBe(true);
+    }
+  });
+});
+
+describe('reducer — generationCancelled', () => {
+  it('chỉ thoát trạng thái khi vẫn đang sinh', () => {
+    let state = createInitialState();
+    state = reducer(state, { type: 'setStatus', status: 'generating' });
+    expect(reducer(state, { type: 'generationCancelled' }).status).toBe('idle');
+
+    state = reducer(state, { type: 'setStatus', status: 'routing' });
+    expect(reducer(state, { type: 'generationCancelled' })).toBe(state);
+  });
+});
+
+/** Promise điều khiển được từ ngoài, để giả lập request về muộn. */
+function deferred<T>() {
+  let resolve!: (value: T) => void;
+  let reject!: (err: unknown) => void;
+  const promise = new Promise<T>((res, rej) => {
+    resolve = res;
+    reject = rej;
+  });
+  return { promise, resolve, reject };
+}
+
+const routeResult = (tag: number): ResolvedRoute => ({
+  route: [{ lat: tag, lon: 106, distance: 0 }],
+  distance: tag,
+  provider: 'fake',
+});
+
+describe('RouteRunner — request cũ không ghi đè trạng thái mới (tiêu chí #10)', () => {
+  beforeEach(() => vi.useFakeTimers());
+  afterEach(() => vi.useRealTimers());
+
+  it('waypoint đổi khi request đang bay: huỷ ngay, kết quả cũ bị bỏ', async () => {
+    const calls: { signal: AbortSignal; d: ReturnType<typeof deferred<ResolvedRoute>> }[] = [];
+    const resolver: RouteResolver = (_wps, _mode, signal) => {
+      const d = deferred<ResolvedRoute>();
+      calls.push({ signal, d });
+      return d.promise;
+    };
+    const actions: Action[] = [];
+    const runner = new RouteRunner(resolver, (a) => actions.push(a), 300);
+
+    runner.update([p(10, 106), p(11, 107)], 'run');
+    await vi.advanceTimersByTimeAsync(300);
+    expect(calls).toHaveLength(1);
+
+    // Đổi waypoint: request đầu bị huỷ ngay, không đợi hết debounce.
+    runner.update([p(10, 106), p(12, 108)], 'run');
+    expect(calls[0]!.signal.aborted).toBe(true);
+
+    await vi.advanceTimersByTimeAsync(300);
+    expect(calls).toHaveLength(2);
+
+    // Request mới về trước, request cũ (phớt lờ abort) về sau.
+    calls[1]!.d.resolve(routeResult(2));
+    await vi.advanceTimersByTimeAsync(0);
+    calls[0]!.d.resolve(routeResult(1));
+    await vi.advanceTimersByTimeAsync(0);
+
+    const routes = actions.filter((a) => a.type === 'setRoute');
+    expect(routes).toHaveLength(1);
+    expect(routes[0]).toMatchObject({ distance: 2 });
+  });
+
+  it('còn dưới 2 waypoint: huỷ request đang bay và trả trạng thái về nghỉ', async () => {
+    const calls: { signal: AbortSignal; d: ReturnType<typeof deferred<ResolvedRoute>> }[] = [];
+    const resolver: RouteResolver = (_wps, _mode, signal) => {
+      const d = deferred<ResolvedRoute>();
+      calls.push({ signal, d });
+      return d.promise;
+    };
+    const actions: Action[] = [];
+    const runner = new RouteRunner(resolver, (a) => actions.push(a), 300);
+
+    runner.update([p(10, 106), p(11, 107)], 'run');
+    await vi.advanceTimersByTimeAsync(300);
+    runner.update([p(10, 106)], 'run');
+
+    expect(calls[0]!.signal.aborted).toBe(true);
+    expect(actions[actions.length - 1]).toEqual({ type: 'setStatus', status: 'idle' });
+
+    calls[0]!.d.resolve(routeResult(1));
+    await vi.advanceTimersByTimeAsync(1000);
+    expect(actions.some((a) => a.type === 'setRoute')).toBe(false);
+  });
+
+  it('lỗi của request cũ không hiện thành lỗi của tuyến mới', async () => {
+    const pending: ReturnType<typeof deferred<ResolvedRoute>>[] = [];
+    const resolver: RouteResolver = () => {
+      const d = deferred<ResolvedRoute>();
+      pending.push(d);
+      return d.promise;
+    };
+    const actions: Action[] = [];
+    const runner = new RouteRunner(resolver, (a) => actions.push(a), 300);
+
+    runner.update([p(10, 106), p(11, 107)], 'run');
+    await vi.advanceTimersByTimeAsync(300);
+    runner.update([p(10, 106), p(12, 108)], 'bike');
+    pending[0]!.reject(new Error('HTTP 500 của request cũ'));
+    await vi.advanceTimersByTimeAsync(0);
+
+    expect(actions.some((a) => a.type === 'setError')).toBe(false);
+  });
+
+  it('debounce: kéo liên tục chỉ gọi một lần với waypoint cuối', async () => {
+    const seen: GeoPoint[][] = [];
+    const resolver: RouteResolver = async (wps) => {
+      seen.push(wps);
+      return routeResult(wps.length);
+    };
+    const runner = new RouteRunner(resolver, () => undefined, 300);
+    for (let i = 0; i < 10; i += 1) {
+      runner.update([p(10, 106), p(11 + i * 0.001, 107)], 'run');
+      await vi.advanceTimersByTimeAsync(50);
+    }
+    await vi.advanceTimersByTimeAsync(300);
+    expect(seen).toHaveLength(1);
+    expect(seen[0]![1]!.lat).toBeCloseTo(11.009, 6);
+  });
+
+  it('báo bước lấy độ cao chỉ khi còn là thế hệ hiện tại', async () => {
+    let phase: ((p: 'elevating') => void) | null = null;
+    const d = deferred<ResolvedRoute>();
+    const resolver: RouteResolver = (_w, _m, _s, onPhase) => {
+      phase = onPhase;
+      return d.promise;
+    };
+    const actions: Action[] = [];
+    const runner = new RouteRunner(resolver, (a) => actions.push(a), 0);
+    runner.update([p(10, 106), p(11, 107)], 'run');
+    await vi.advanceTimersByTimeAsync(0);
+    runner.dispose();
+    phase!('elevating');
+    expect(actions.some((a) => a.type === 'setStatus' && a.status === 'elevating')).toBe(false);
+  });
+});
+
+describe('GenerationRunner', () => {
+  const route: RoutePoint[] = [
+    { lat: 10, lon: 106, distance: 0 },
+    { lat: 10.001, lon: 106, distance: 110 },
+  ];
+
+  function fakeResult(seed: number): GeneratedActivity {
+    return {
+      activity: { mode: 'run', name: `seed ${seed}`, points: [] },
+      summary: { warnings: [] } as unknown as GeneratedActivity['summary'],
+      stopIntervals: [],
+    };
+  }
+
+  class FakeWorker implements WorkerLike {
+    onmessage: ((event: MessageEvent<GenerateResponse>) => void) | null = null;
+    onerror: ((event: ErrorEvent) => void) | null = null;
+    posted: GenerateRequest[] = [];
+    terminated = false;
+    postMessage(message: GenerateRequest): void {
+      this.posted.push(message);
+    }
+    terminate(): void {
+      this.terminated = true;
+    }
+    reply(request: GenerateRequest): void {
+      this.onmessage?.({
+        data: { id: request.id, ok: true, result: fakeResult(request.params.seed) },
+      } as MessageEvent<GenerateResponse>);
+    }
+  }
+
+  function setup(withWorker: boolean) {
+    const workers: FakeWorker[] = [];
+    let latest = { route: route as RoutePoint[] | null, params: createInitialState().params };
+    const events: string[] = [];
+    const runner = new GenerationRunner(
+      withWorker
+        ? () => {
+            const w = new FakeWorker();
+            workers.push(w);
+            return w;
+          }
+        : null,
+      {
+        latest: () => latest,
+        onResult: (r) => events.push(`result:${r.activity.name}`),
+        onError: (m) => events.push(`error:${m}`),
+        onCancelled: () => events.push('cancelled'),
+        onRunning: (r) => events.push(`running:${r}`),
+      },
+      (request) => ({ id: request.id, ok: true, result: fakeResult(request.params.seed) }),
+    );
+    const setLatest = (next: Partial<typeof latest>): void => {
+      latest = { ...latest, ...next };
+    };
+    return { runner, workers, events, setLatest, params: () => latest.params };
+  }
+
+  it('phản hồi của yêu cầu cũ bị bỏ; yêu cầu mới terminate worker đang bận', () => {
+    const { runner, workers, events, params } = setup(true);
+    runner.start(route, params());
+    const first = workers[0]!;
+    const firstRequest = first.posted[0]!;
+
+    runner.start(route, params());
+    expect(first.terminated).toBe(true);
+    const second = workers[1]!;
+
+    // Worker cũ (đã bị gỡ handler) không còn đường báo về; giả lập phản hồi
+    // mang mã cũ đi qua worker mới cũng phải bị bỏ.
+    second.onmessage?.({
+      data: { id: firstRequest.id, ok: true, result: fakeResult(-1) },
+    } as MessageEvent<GenerateResponse>);
+    expect(events.filter((e) => e.startsWith('result'))).toEqual([]);
+
+    second.reply(second.posted[0]!);
+    expect(events.filter((e) => e.startsWith('result'))).toHaveLength(1);
+    expect(runner.running).toBe(false);
+  });
+
+  it('tham số đổi trong lúc sinh: kết quả bị bỏ và báo huỷ', () => {
+    const { runner, workers, events, setLatest, params } = setup(true);
+    runner.start(route, params());
+    setLatest({ params: { ...params(), targetDistance: 1234 } });
+    runner.invalidateIfStale();
+    expect(events).toContain('cancelled');
+    expect(workers[0]!.terminated).toBe(true);
+    expect(runner.running).toBe(false);
+  });
+
+  it('"Tính lại" gửi tham số mới trước khi store kịp cập nhật vẫn nhận kết quả', () => {
+    const { runner, workers, events, setLatest, params } = setup(true);
+    const next = { ...params(), seed: params().seed + 1 };
+    runner.start(route, next);
+    // Store cập nhật sau đó, khớp với tham số đã gửi.
+    setLatest({ params: next });
+    runner.invalidateIfStale();
+    workers[0]!.reply(workers[0]!.posted[0]!);
+    expect(events).toContain(`result:seed ${next.seed}`);
+    expect(events).not.toContain('cancelled');
+  });
+
+  it('lỗi của lõi trong worker tới được giao diện', () => {
+    const { runner, workers, events, params } = setup(true);
+    runner.start(route, params());
+    const w = workers[0]!;
+    w.onmessage?.({
+      data: { id: w.posted[0]!.id, ok: false, error: 'Tuyến quá ngắn.' },
+    } as MessageEvent<GenerateResponse>);
+    expect(events).toContain('error:Tuyến quá ngắn.');
+  });
+
+  it('worker hỏng lúc nạp thì chạy lại đồng bộ', async () => {
+    vi.useFakeTimers();
+    try {
+      const { runner, workers, events, params } = setup(true);
+      runner.start(route, params());
+      workers[0]!.onerror?.({ preventDefault: () => undefined } as ErrorEvent);
+      await vi.advanceTimersByTimeAsync(0);
+      expect(events.some((e) => e.startsWith('result'))).toBe(true);
+    } finally {
+      vi.useRealTimers();
+    }
+  });
+
+  it('không có Worker thì chạy đồng bộ, vẫn theo quy tắc thế hệ', async () => {
+    vi.useFakeTimers();
+    try {
+      const { runner, events, params } = setup(false);
+      runner.start(route, { ...params(), seed: 1 });
+      runner.start(route, params());
+      await vi.advanceTimersByTimeAsync(0);
+      const results = events.filter((e) => e.startsWith('result'));
+      expect(results).toEqual([`result:seed ${params().seed}`]);
+    } finally {
+      vi.useRealTimers();
+    }
   });
 });
 

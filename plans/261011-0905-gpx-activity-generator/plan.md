@@ -2,7 +2,7 @@
 title: GPX Activity Generator — trình tạo file GPX run/bike chân thực
 slug: gpx-activity-generator
 created: 2026-10-11
-status: draft
+status: implemented
 mode: hard
 phases: 6
 ---

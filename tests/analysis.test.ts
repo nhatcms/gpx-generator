@@ -150,7 +150,13 @@ describe('analyzeTrack — trên file do chính ứng dụng sinh', () => {
   });
 
   it('đo được thời gian tương quan nhiễu khác 0 rõ rệt', () => {
-    const { activity } = generateActivity(syntheticRoute(), params(), DEVICES.garminForerunner!);
+    // Bộ ước lượng dùng cửa sổ tính theo số điểm: trên file 1 Hz 15 điểm chỉ là
+    // 15 giây, ngắn hơn thời gian tương quan cần đo — dùng file thưa của Smart Recording.
+    const { activity } = generateActivity(
+      syntheticRoute(),
+      params({ deviceKey: 'garminSmartRecording' }),
+      DEVICES.garminSmartRecording!,
+    );
     const points: ParsedTrackPoint[] = activity.points.map((p) => ({
       lat: p.lat,
       lon: p.lon,
@@ -236,11 +242,16 @@ describe('analyzeTrack — trên file do chính ứng dụng sinh', () => {
   });
 
   it('thinning tạo tương quan dương giữa mật độ điểm và độ cong', () => {
+    // Tuyến phẳng: đồi trong tuyến mẫu nằm trùng vùng cua, chạy chậm lên dốc cũng
+    // làm dày điểm ở đó và che mất tác động của thinning.
+    const flat = syntheticRoute().map((p) => ({ ...p, elevation: 10 }));
     const toStats = (tolerance: number) => {
       const { activity } = generateActivity(
-        syntheticRoute(),
-        params({ simplifyTolerance: tolerance }),
-        DEVICES.garminForerunner!,
+        flat,
+        // Tắt lớp quỹ đạo người: người chạy chậm lại ở cua nên chuỗi 1 Hz cũng
+        // dày điểm ở cua — test này cô lập riêng tác động của thinning.
+        params({ simplifyTolerance: tolerance, deviceKey: 'garminSmartRecording', disableHumanPath: true }),
+        DEVICES.garminSmartRecording!,
       );
       return analyzeTrack(
         activity.points.map((p) => ({

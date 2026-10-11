@@ -1,7 +1,7 @@
 ---
 phase: 3
 title: Mô hình chuyển động — nhiễu GPS, pace, elevation
-status: pending
+status: done
 depends_on: [1]
 owns:
   - src/core/models/random.ts

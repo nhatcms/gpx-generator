@@ -205,7 +205,17 @@ describe('ORS — gọi dịch vụ', () => {
 
     await expect(
       provider.route({ waypoints: twoWaypoints, mode: 'run' }),
-    ).rejects.toThrow(/giới hạn truy vấn/i);
+    ).rejects.toThrow(/báo hết lượt/i);
+  });
+
+  it('HTTP 403 "Quota exceeded" (cách ORS thật báo) là hết lượt, không phải khoá sai', async () => {
+    const fetchFn = vi.fn(async (_url: string, _init?: RequestInit) =>
+      jsonResponse({ error: 'Quota exceeded' }, false, 403),
+    );
+    const provider = new OrsProvider({ baseUrl: 'http://ors.test', fetchFn: fetchFn as never });
+    const error = await provider.route({ waypoints: twoWaypoints, mode: 'run' }).catch((e: unknown) => e);
+    expect(String(error)).toMatch(/báo hết lượt/i);
+    expect(String(error)).not.toMatch(/ORS_API_KEY/);
   });
 
   it('response không có tuyến nào ném EmptyResult', async () => {

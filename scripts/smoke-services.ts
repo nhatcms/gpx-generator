@@ -4,8 +4,10 @@
  * Tách khỏi `npm test` có chủ đích: CI không được phụ thuộc mạng, và script
  * này tiêu quota elevation thật.
  *
- * Cần ORS_API_KEY trong môi trường (script Node không đọc .env.local tự động):
+ * Cần ORS_API_KEY: lệnh npm đọc .env.local qua `tsx --env-file-if-exists`
+ * (Node ≥ 20.19 / 22.9). Biến môi trường đặt sẵn được ưu tiên hơn file:
  *
+ *   npm run smoke:services
  *   ORS_API_KEY=... npm run smoke:services
  */
 import { loadConfig } from '../src/services/config';
@@ -18,12 +20,15 @@ const config = loadConfig();
 
 console.log('Cấu hình:');
 console.log(`  Routing:   openrouteservice @ ${config.orsUrl}`);
-console.log(`  API key:   ${config.orsApiKey ? 'có' : 'THIẾU — đặt ORS_API_KEY trước khi chạy'}`);
+console.log(`  API key:   ${config.orsApiKey ? 'có' : 'THIẾU — đặt ORS_API_KEY trong .env.local'}`);
 console.log(`  Elevation: ${config.elevationUrl} (${config.elevationDataset})`);
 console.log('');
 
 if (!config.orsApiKey) {
-  console.error('Thiếu ORS_API_KEY. Chạy: ORS_API_KEY=<khoá> npm run smoke:services');
+  console.error(
+    'Thiếu ORS_API_KEY. Dán khoá vào ORS_API_KEY trong .env.local (xem .env.example) ' +
+      'hoặc chạy: ORS_API_KEY=<khoá> npm run smoke:services',
+  );
   process.exit(1);
 }
 

@@ -1,11 +1,13 @@
 import { describe, it, expect, vi } from 'vitest';
 import {
   OpenTopoDataProvider,
+  OPENTOPO_RATE_LIMITER,
   selectSamplePoints,
   interpolateElevations,
 } from '../src/services/elevation/opentopodata';
 import { ElevationError } from '../src/services/elevation/types';
 import { MemoryCache, elevationGridKey } from '../src/services/cache';
+import { RateLimiter } from '../src/services/rate-limiter';
 import type { GeoPoint, RoutePoint } from '../src/core/types';
 
 function elevationResponse(values: (number | null)[]): Response {
@@ -29,7 +31,8 @@ function points(n: number): GeoPoint[] {
   }));
 }
 
-const noDelay = { batchDelayMs: 0 };
+/** Bộ giới hạn riêng không chờ, thử lại 429 không chờ — test không phụ thuộc đồng hồ. */
+const noDelay = { batchDelayMs: 0, retryBaseMs: 0 };
 
 describe('OpenTopoDataProvider — chia batch', () => {
   it('chia đúng batchSize khi đầu vào vượt giới hạn', async () => {
@@ -116,7 +119,7 @@ describe('OpenTopoDataProvider — cache', () => {
 });
 
 describe('OpenTopoDataProvider — lỗi', () => {
-  it('HTTP 429 báo hết quota trong ngày', async () => {
+  it('HTTP 429 lặp lại sau 3 lần thử lại mới báo hết quota trong ngày', async () => {
     const fetchFn = vi.fn(async (_url: string, _init?: RequestInit) => ({ ok: false, status: 429, json: async () => ({}) }) as Response);
     const provider = new OpenTopoDataProvider({
       baseUrl: 'http://topo.test',
@@ -126,6 +129,8 @@ describe('OpenTopoDataProvider — lỗi', () => {
     });
 
     await expect(provider.lookup(points(5))).rejects.toThrow(/hạn mức/i);
+    // Một lần đầu + 3 lần thử lại.
+    expect(fetchFn).toHaveBeenCalledTimes(4);
   });
 
   it('lùi về dataset dự phòng khi dataset chính lỗi', async () => {
@@ -175,6 +180,202 @@ describe('OpenTopoDataProvider — lỗi', () => {
       fetchFn: fetchFn as never,
     });
     await expect(provider.lookup(points(3))).rejects.toThrow(ElevationError);
+  });
+});
+
+describe('OpenTopoDataProvider — vòng đời request', () => {
+  /** fetch giả đếm điểm đã hỏi, trả độ cao = 100 + vĩ độ để phân biệt ô. */
+  function countingFetch() {
+    const asked: string[][] = [];
+    const fn = vi.fn(async (_url: string, init?: RequestInit) => {
+      const locations = (JSON.parse(init!.body as string) as { locations: string }).locations.split('|');
+      asked.push(locations);
+      return elevationResponse(locations.map(() => 42));
+    });
+    return { fn, asked };
+  }
+
+  it('lọc trùng ô lưới trước khi gọi: tuyến đi–về chỉ hỏi mỗi ô một lần', async () => {
+    const { fn, asked } = countingFetch();
+    const provider = new OpenTopoDataProvider({
+      baseUrl: 'http://topo.test',
+      dataset: 'srtm30m',
+      ...noDelay,
+      fetchFn: fn as never,
+    });
+
+    const out = points(10);
+    // Chiều về đi lại đúng các ô của chiều đi, lệch vài mét.
+    const back = [...out].reverse().map((p) => ({ lat: p.lat + 0.00001, lon: p.lon }));
+    const result = await provider.lookup([...out, ...back]);
+
+    expect(result).toHaveLength(20);
+    expect(result.every((v) => v === 42)).toBe(true);
+    expect(fn).toHaveBeenCalledTimes(1);
+    expect(asked[0]).toHaveLength(10);
+  });
+
+  it('AbortSignal đã huỷ thì không gọi fetch', async () => {
+    const { fn } = countingFetch();
+    const provider = new OpenTopoDataProvider({
+      baseUrl: 'http://topo.test',
+      dataset: 'srtm30m',
+      ...noDelay,
+      fetchFn: fn as never,
+    });
+    const controller = new AbortController();
+    controller.abort();
+
+    await expect(provider.lookup(points(5), controller.signal)).rejects.toMatchObject({
+      name: 'AbortError',
+    });
+    expect(fn).not.toHaveBeenCalled();
+  });
+
+  it('huỷ giữa chừng dừng các batch còn lại và truyền signal xuống fetch', async () => {
+    const controller = new AbortController();
+    const signals: (AbortSignal | null | undefined)[] = [];
+    const fn = vi.fn(async (_url: string, init?: RequestInit) => {
+      signals.push(init?.signal);
+      const count = (JSON.parse(init!.body as string) as { locations: string }).locations.split('|').length;
+      // Huỷ ngay sau batch đầu: batch sau đang chờ lượt thì phải dừng.
+      controller.abort();
+      return elevationResponse(Array.from({ length: count }, () => 1));
+    });
+    const provider = new OpenTopoDataProvider({
+      baseUrl: 'http://topo.test',
+      dataset: 'srtm30m',
+      batchSize: 5,
+      batchDelayMs: 50,
+      fetchFn: fn as never,
+    });
+
+    await expect(provider.lookup(points(20), controller.signal)).rejects.toMatchObject({
+      name: 'AbortError',
+    });
+    expect(fn).toHaveBeenCalledTimes(1);
+    expect(signals[0]).toBe(controller.signal);
+  });
+
+  it('429 một lần (vượt giới hạn theo giây) thì thử lại và thành công', async () => {
+    let call = 0;
+    const fn = vi.fn(async (_url: string, init?: RequestInit) => {
+      call += 1;
+      if (call === 1) return { ok: false, status: 429, json: async () => ({}) } as Response;
+      const count = (JSON.parse(init!.body as string) as { locations: string }).locations.split('|').length;
+      return elevationResponse(Array.from({ length: count }, () => 7));
+    });
+    const provider = new OpenTopoDataProvider({
+      baseUrl: 'http://topo.test',
+      dataset: 'srtm30m',
+      fallbackDataset: 'aster30m',
+      ...noDelay,
+      fetchFn: fn as never,
+    });
+
+    const result = await provider.lookup(points(3));
+    expect(result).toEqual([7, 7, 7]);
+    expect(fn).toHaveBeenCalledTimes(2);
+  });
+
+  it('Retry-After dài (hết quota ngày) thì báo ngay, không thử lại', async () => {
+    const fn = vi.fn(
+      async (_url: string, _init?: RequestInit) =>
+        ({
+          ok: false,
+          status: 429,
+          headers: new Headers({ 'Retry-After': '3600' }),
+          json: async () => ({}),
+        }) as Response,
+    );
+    const provider = new OpenTopoDataProvider({
+      baseUrl: 'http://topo.test',
+      dataset: 'srtm30m',
+      ...noDelay,
+      fetchFn: fn as never,
+    });
+
+    await expect(provider.lookup(points(3))).rejects.toMatchObject({ code: 'RateLimited' });
+    expect(fn).toHaveBeenCalledTimes(1);
+  });
+
+  it('kết quả dự phòng ghi dưới khoá dataset dự phòng và được dùng lại', async () => {
+    const cache = new MemoryCache();
+    let call = 0;
+    const fn = vi.fn(async (url: string, init?: RequestInit) => {
+      call += 1;
+      const count = (JSON.parse(init!.body as string) as { locations: string }).locations.split('|').length;
+      if (url.includes('srtm30m')) return { ok: false, status: 400, json: async () => ({}) } as Response;
+      return elevationResponse(Array.from({ length: count }, () => 30));
+    });
+    const provider = new OpenTopoDataProvider({
+      baseUrl: 'http://topo.test',
+      dataset: 'srtm30m',
+      fallbackDataset: 'aster30m',
+      cache,
+      ...noDelay,
+      fetchFn: fn as never,
+    });
+
+    const pts = points(3);
+    await provider.lookup(pts);
+    expect(call).toBe(2);
+
+    const p0 = pts[0]!;
+    expect(await cache.get('elevation', elevationGridKey(p0.lat, p0.lon, 0.0005, 'srtm30m'))).toBeNull();
+    expect(await cache.get('elevation', elevationGridKey(p0.lat, p0.lon, 0.0005, 'aster30m'))).toBe(30);
+
+    // Lần sau lấy từ cache dự phòng, không gọi lại dataset chính lẫn dự phòng.
+    const again = await provider.lookup(pts);
+    expect(again).toEqual([30, 30, 30]);
+    expect(call).toBe(2);
+  });
+});
+
+describe('RateLimiter', () => {
+  it('xếp các lượt cách nhau ít nhất intervalMs, kể cả gọi cùng lúc', async () => {
+    let now = 0;
+    vi.useFakeTimers();
+    try {
+      const limiter = new RateLimiter(1000, () => now);
+      const starts: number[] = [];
+      const run = async (): Promise<void> => {
+        await limiter.acquire();
+        starts.push(now);
+      };
+      const all = Promise.all([run(), run(), run()]);
+      for (const step of [0, 1000, 1000]) {
+        now += step;
+        await vi.advanceTimersByTimeAsync(step);
+      }
+      await all;
+      expect(starts).toEqual([0, 1000, 2000]);
+    } finally {
+      vi.useRealTimers();
+    }
+  });
+
+  it('hai provider dùng chung bộ giới hạn của module', () => {
+    const a = new OpenTopoDataProvider({ baseUrl: 'http://x', dataset: 'srtm30m' });
+    const b = new OpenTopoDataProvider({ baseUrl: 'http://x', dataset: 'srtm30m' });
+    const limiterOf = (p: OpenTopoDataProvider) => (p as unknown as { limiter: RateLimiter }).limiter;
+    expect(limiterOf(a)).toBe(OPENTOPO_RATE_LIMITER);
+    expect(limiterOf(b)).toBe(OPENTOPO_RATE_LIMITER);
+  });
+
+  it('lượt bị huỷ trả lại khe, lượt sau không phải chờ thay', async () => {
+    let now = 0;
+    const limiter = new RateLimiter(1000, () => now);
+    await limiter.acquire(); // khe 0
+    const controller = new AbortController();
+    const waiting = limiter.acquire(controller.signal); // khe 1000
+    controller.abort();
+    await expect(waiting).rejects.toMatchObject({ name: 'AbortError' });
+    now = 1000;
+    // Khe 1000 được trả lại: lượt mới lấy đúng khe đó, không phải 2000.
+    const started = Date.now();
+    await limiter.acquire();
+    expect(Date.now() - started).toBeLessThan(500);
   });
 });
 

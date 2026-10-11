@@ -94,11 +94,9 @@ describe('hình học vòng chạy', () => {
     });
     expect(plan.laps).toBeGreaterThan(1);
     expect(plan.laps).toBeLessThanOrEqual(MAX_LAPS);
-    expect(plan.waypoints).toHaveLength(plan.laps * (VIA_POINT_COUNT + 1) + 1);
-    // Mỗi vòng về lại xuất phát.
-    for (let lap = 1; lap <= plan.laps; lap += 1) {
-      expect(plan.waypoints[lap * (VIA_POINT_COUNT + 1)]).toEqual(plan.start);
-    }
+    // Waypoint chỉ của một vòng, về lại xuất phát; số vòng tách riêng.
+    expect(plan.waypoints).toHaveLength(VIA_POINT_COUNT + 2);
+    expect(plan.waypoints[plan.waypoints.length - 1]).toEqual(plan.start);
     for (const p of plan.waypoints) expect(containsPoint(VIEW, p)).toBe(true);
   });
 

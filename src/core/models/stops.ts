@@ -7,7 +7,8 @@ export interface Stop {
   distance: number;
   /** Thời lượng dừng, giây. */
   duration: number;
-  reason: 'intersection' | 'discretionary';
+  /** Đèn đỏ, dừng tự chọn (uống nước…), hay đứng nghỉ giữa các đoạn của bài tập. */
+  reason: 'intersection' | 'discretionary' | 'workout';
 }
 
 export interface StopParams {
@@ -17,6 +18,13 @@ export interface StopParams {
   discretionaryInterval: number;
   /** Góc đổi hướng tối thiểu để coi là giao lộ, radian. */
   turnThreshold: number;
+  /** Thời lượng dừng ở giao lộ [ngắn nhất, điển hình, dài nhất], giây. */
+  intersectionDuration?: readonly [number, number, number];
+  /**
+   * Thời lượng dừng tự chọn [ngắn nhất, điển hình, dài nhất], giây. Uống nước
+   * khi chạy chỉ vài chục giây; nghỉ chân khi leo núi là năm mười phút.
+   */
+  discretionaryDuration?: readonly [number, number, number];
 }
 
 export const DEFAULT_STOP_PARAMS: StopParams = {
@@ -24,6 +32,9 @@ export const DEFAULT_STOP_PARAMS: StopParams = {
   discretionaryInterval: 25 * 60,
   turnThreshold: (60 * Math.PI) / 180,
 };
+
+const DEFAULT_INTERSECTION_DURATION = [20, 45, 90] as const;
+const DEFAULT_DISCRETIONARY_DURATION = [10, 22, 40] as const;
 
 /**
  * Thời lượng dừng theo phân phối lệch phải — hầu hết ngắn, vài lần dài.
@@ -75,7 +86,7 @@ export function planStops(
     if (rng.next() >= params.intersectionProbability) continue;
     stops.push({
       distance: route[index]!.distance,
-      duration: skewedDuration(rng, 20, 45, 90),
+      duration: skewedDuration(rng, ...(params.intersectionDuration ?? DEFAULT_INTERSECTION_DURATION)),
       reason: 'intersection',
     });
   }
@@ -86,8 +97,11 @@ export function planStops(
     for (let k = 1; k <= count; k += 1) {
       const fraction = (k / (count + 1)) * (0.8 + 0.4 * rng.next());
       stops.push({
-        distance: Math.min(totalDistance * 0.98, totalDistance * fraction),
-        duration: skewedDuration(rng, 10, 22, 40),
+        // Không ai dừng uống nước khi chỉ còn vài trăm mét là về. Chặn ở 85%
+        // còn vì vòng hiệu chỉnh cắt bớt phần cuối tuyến (thường 90–99%): một
+        // điểm dừng nằm sát cuối lúc có lúc không, tổng thời gian nhảy theo.
+        distance: Math.min(totalDistance * 0.85, totalDistance * fraction),
+        duration: skewedDuration(rng, ...(params.discretionaryDuration ?? DEFAULT_DISCRETIONARY_DURATION)),
         reason: 'discretionary',
       });
     }

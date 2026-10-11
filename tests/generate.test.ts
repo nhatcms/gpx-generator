@@ -89,18 +89,28 @@ describe('generateActivity — tiêu chí chấp nhận', () => {
     // Đo ở preset trống trải: nhiễu độ cao của preset đô thị cộng vào gain là
     // hiện tượng thật (Strava cũng thấy vậy trên file thật), nhưng ngân sách
     // 10% của tiêu chí số 6 nói về độ trung thực với DEM.
+    //
+    // Đo trung vị trên nhiều hạt giống: gain là tổng các bậc vượt ngưỡng 3m,
+    // nên một hạt giống đơn lẻ dao động ±10% quanh giá trị trung bình — test
+    // một hạt giống chỉ đo độ may mắn của hạt giống đó. Sai số cho phép lấy
+    // max(10%, 5m): trên đồi 36m, 10% chưa tới 4m, dưới cả độ phân giải mà
+    // ngưỡng 3m của phép tính gain cho phép.
     const route = syntheticRoute();
-    const { summary } = generateActivity(
-      route,
-      baseParams({ noisePreset: 'openSky' }),
-      device,
-    );
-
     const inputGain = calculateGain(
       smoothElevation(route.map((p) => p.elevation ?? 0), 15),
       3,
     );
-    expect(Math.abs(summary.elevationGain - inputGain) / inputGain).toBeLessThan(0.1);
+    const errors = [1, 2, 3, 4, 5, 6, 7, 8, 9].map((seed) => {
+      const { summary } = generateActivity(
+        route,
+        baseParams({ noisePreset: 'openSky', seed }),
+        device,
+      );
+      return Math.abs(summary.elevationGain - inputGain);
+    });
+    errors.sort((a, b) => a - b);
+    const median = errors[Math.floor(errors.length / 2)]!;
+    expect(median).toBeLessThan(Math.max(0.1 * inputGain, 5));
   });
 
   it('chuỗi thời gian tăng đơn điệu nghiêm ngặt', () => {
@@ -111,6 +121,20 @@ describe('generateActivity — tiêu chí chấp nhận', () => {
         activity.points[i - 1]!.time.getTime(),
       );
     }
+  });
+
+  it('ghi mỗi giây: không khoảng trống giữa hai điểm; Smart Recording: không quá 8 giây', () => {
+    const route = syntheticRoute();
+    const maxGap = (points: { time: Date }[]): number =>
+      Math.max(...points.slice(1).map((p, i) => (p.time.getTime() - points[i]!.time.getTime()) / 1000));
+    expect(maxGap(generateActivity(route, baseParams(), device).activity.points)).toBe(1);
+    const smart = generateActivity(
+      route,
+      baseParams({ deviceKey: 'garminSmartRecording', simulateStops: true }),
+      DEVICES.garminSmartRecording!,
+    );
+    expect(maxGap(smart.activity.points)).toBeLessThanOrEqual(8);
+    expect(smart.activity.points.length).toBeLessThan(0.7 * smart.summary.elapsedTime);
   });
 
   it('mọi timestamp là giây chẵn sau toàn bộ chuỗi xử lý, kể cả sau RDP', () => {
@@ -318,8 +342,13 @@ describe('generateActivity — tái lập', () => {
 
 describe('generateActivity — mật độ điểm và thinning', () => {
   it('mật độ điểm biến thiên theo hình dạng tuyến, không đều tăm tắp', () => {
+    // Chỉ Smart Recording còn thinning; chế độ ghi mỗi giây giữ đủ 1 Hz.
     const route = syntheticRoute();
-    const { activity } = generateActivity(route, baseParams(), device);
+    const { activity } = generateActivity(
+      route,
+      baseParams({ deviceKey: 'garminSmartRecording' }),
+      DEVICES.garminSmartRecording!,
+    );
 
     const gaps: number[] = [];
     for (let i = 1; i < activity.points.length; i += 1) {
@@ -440,13 +469,13 @@ describe('generateActivity — điều kiện biên', () => {
   });
 });
 
-describe('generateActivity — nhiễu tự động theo loại đường', () => {
-  /** Nửa đầu đại lộ, nửa sau hẻm. */
-  function mixedRoute(): RoutePoint[] {
-    const route = syntheticRoute();
-    return route.map((p, i) => ({ ...p, wayType: i < route.length / 2 ? 'state_road' : 'street' }));
-  }
+/** Nửa đầu đại lộ, nửa sau hẻm. */
+function mixedRoute(): RoutePoint[] {
+  const route = syntheticRoute();
+  return route.map((p, i) => ({ ...p, wayType: i < route.length / 2 ? 'state_road' : 'street' }));
+}
 
+describe('generateActivity — nhiễu tự động theo loại đường', () => {
   it('preset auto chạy qua được, hội tụ quãng đường và thời gian', () => {
     const { summary } = generateActivity(mixedRoute(), baseParams({ noisePreset: 'auto' }), device);
     expect(Math.abs(summary.distanceError)).toBeLessThan(0.01);
@@ -455,19 +484,19 @@ describe('generateActivity — nhiễu tự động theo loại đường', () =
   });
 
   it('nửa hẻm nhiễu mạnh hơn nửa đại lộ — đo trên chuỗi cuối cùng', () => {
+    // Đo nhiễu quanh chuyển động thật (trước nhiễu, ghép theo thời gian),
+    // không quanh tim đường: trên đại lộ người đi vỉa hè cách tim 7m, ở hẻm
+    // đi gần giữa — khoảng cách tới tim đường lẫn cả vị trí người đi.
     const route = mixedRoute();
-    const { activity } = generateActivity(
+    const { activity, groundTruth } = generateActivity(
       route,
       baseParams({ noisePreset: 'auto', simplifyTolerance: 0 }),
       device,
     );
+    const truthByTime = new Map(groundTruth!.map((p) => [p.time.getTime(), p]));
     const half = activity.points.length / 2;
     const deviation = (points: typeof activity.points): number => {
-      const ds = points.map((p) => {
-        let best = Number.POSITIVE_INFINITY;
-        for (const r of route) best = Math.min(best, haversine(p, r));
-        return best;
-      });
+      const ds = points.map((p) => haversine(p, truthByTime.get(p.time.getTime())!));
       return Math.sqrt(ds.reduce((a, b) => a + b * b, 0) / ds.length);
     };
     const avenue = deviation(activity.points.slice(0, Math.floor(half * 0.9)));
@@ -478,5 +507,76 @@ describe('generateActivity — nhiễu tự động theo loại đường', () =
   it('tuyến thiếu dữ liệu loại đường: vẫn sinh được và cảnh báo', () => {
     const { summary } = generateActivity(syntheticRoute(), baseParams({ noisePreset: 'auto' }), device);
     expect(summary.warnings.some((w) => w.includes('loại đường'))).toBe(true);
+  });
+});
+
+describe('generateActivity — sửa nền (kế hoạch behavior-realism, phase 1)', () => {
+  /**
+   * Tuyến thẳng hướng đông: 5km bằng rồi 5km dốc 6%. `climbSpacing` là mật độ
+   * điểm ở đoạn dốc — tuyến ORS thật thưa ở đoạn thẳng, dày ở khúc cua.
+   */
+  function flatThenClimb(climbSpacing: number): RoutePoint[] {
+    const out: RoutePoint[] = [];
+    const start = { lat: 10.77, lon: 106.7 };
+    const push = (d: number): void => {
+      const p = destination(start, Math.PI / 2, d);
+      out.push({ ...p, distance: d, elevation: 10 + Math.max(0, d - 5000) * 0.06 });
+    };
+    for (let d = 0; d < 5000; d += 2) push(d);
+    for (let d = 5000; d <= 10_000; d += climbSpacing) push(d);
+    return out;
+  }
+
+  /** Thời điểm (giây) trackpoint đầu tiên vượt qua mốc 5km. */
+  function secondsToHalfway(route: RoutePoint[]): number {
+    const { activity } = generateActivity(
+      route,
+      baseParams({ noisePreset: 'openSky', targetDistance: 9_950 }),
+      device,
+    );
+    const halfwayLon = destination({ lat: 10.77, lon: 106.7 }, Math.PI / 2, 5000).lon;
+    const t0 = activity.points[0]!.time.getTime();
+    const p = activity.points.find((q) => q.lon >= halfwayLon)!;
+    return (p.time.getTime() - t0) / 1000;
+  }
+
+  it('đổi mật độ điểm ở đoạn dốc không làm lệch phân bố thời gian (tiêu chí #1)', () => {
+    const dense = secondsToHalfway(flatThenClimb(2));
+    const sparse = secondsToHalfway(flatThenClimb(25));
+    expect(Math.abs(dense - sparse) / dense).toBeLessThan(0.03);
+    // Đoạn dốc phải thật sự chậm hơn: nửa đầu bằng tốn chưa tới nửa thời gian.
+    expect(dense).toBeLessThan(0.47 * 3000);
+  });
+
+  it('hội tụ trên nhiều hạt giống với nhiễu tự động và khoảng dừng (tiêu chí #3)', () => {
+    const route = mixedRoute();
+    let converged = 0;
+    const seeds = Array.from({ length: 12 }, (_, i) => i * 7919 + 1);
+    for (const seed of seeds) {
+      const { summary } = generateActivity(
+        route,
+        baseParams({ noisePreset: 'auto', simulateStops: true, seed }),
+        device,
+      );
+      if (Math.abs(summary.distanceError) <= 0.005 && Math.abs(summary.durationError) <= 0.01) {
+        converged += 1;
+      }
+    }
+    expect(converged).toBeGreaterThanOrEqual(11);
+  });
+
+  it('chế độ elapsed: tổng thời gian khớp số người dùng nhập, kể cả khi tuyến bị cắt', () => {
+    const { summary } = generateActivity(
+      syntheticRoute(),
+      baseParams({
+        durationBasis: 'elapsed',
+        noisePreset: 'urbanCanyon',
+        simulateStops: true,
+        targetDuration: 55 * 60,
+      }),
+      device,
+    );
+    expect(Math.abs(summary.elapsedTime - 55 * 60) / (55 * 60)).toBeLessThan(0.01);
+    expect(Math.abs(summary.durationError)).toBeLessThan(0.01);
   });
 });
