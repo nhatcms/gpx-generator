@@ -1,0 +1,109 @@
+import type { ActivityMode } from '../core/types';
+
+/** `hh:mm:ss` từ số giây. */
+export function formatDuration(totalSeconds: number): string {
+  const s = Math.max(0, Math.round(totalSeconds));
+  const hours = Math.floor(s / 3600);
+  const minutes = Math.floor((s % 3600) / 60);
+  const seconds = s % 60;
+  const pad = (n: number): string => String(n).padStart(2, '0');
+  return `${pad(hours)}:${pad(minutes)}:${pad(seconds)}`;
+}
+
+/** Đọc `hh:mm:ss` hoặc `mm:ss`. Trả null khi không hợp lệ. */
+export function parseDuration(text: string): number | null {
+  const trimmed = text.trim();
+  if (!/^\d{1,3}(:\d{1,2}){1,2}$/.test(trimmed)) return null;
+
+  const parts = trimmed.split(':').map(Number);
+  if (parts.some((n) => !Number.isFinite(n))) return null;
+
+  let seconds: number;
+  if (parts.length === 3) {
+    seconds = parts[0]! * 3600 + parts[1]! * 60 + parts[2]!;
+    if (parts[1]! > 59 || parts[2]! > 59) return null;
+  } else {
+    seconds = parts[0]! * 60 + parts[1]!;
+    if (parts[1]! > 59) return null;
+  }
+  return seconds;
+}
+
+/** Pace `m:ss` mỗi km, cho chạy bộ. */
+export function formatPace(secondsPerKm: number): string {
+  if (!Number.isFinite(secondsPerKm) || secondsPerKm <= 0) return '--:--';
+  const minutes = Math.floor(secondsPerKm / 60);
+  const seconds = Math.round(secondsPerKm % 60);
+  // Làm tròn 59,6 giây phải thành phút kế tiếp chứ không phải "m:60".
+  if (seconds === 60) return `${minutes + 1}:00`;
+  return `${minutes}:${String(seconds).padStart(2, '0')}`;
+}
+
+/** Pace từ quãng đường (m) và thời gian (s), giây mỗi km. */
+export function paceFromDistance(meters: number, seconds: number): number {
+  if (meters <= 0) return 0;
+  return seconds / (meters / 1000);
+}
+
+/** Tốc độ km/h, cho đạp xe. */
+export function formatSpeed(meters: number, seconds: number): string {
+  if (seconds <= 0) return '--';
+  return `${((meters / 1000) / (seconds / 3600)).toFixed(1)} km/h`;
+}
+
+/** Hiển thị nhịp độ theo đúng quy ước của từng môn. */
+export function formatTempo(mode: ActivityMode, meters: number, seconds: number): string {
+  if (mode === 'bike') return formatSpeed(meters, seconds);
+  return `${formatPace(paceFromDistance(meters, seconds))} /km`;
+}
+
+/**
+ * Ghép ngày và giờ địa phương thành `Date`.
+ *
+ * Lưu toàn bộ thời gian nội bộ dưới dạng `Date` (vốn là UTC) và chỉ chuyển
+ * sang giờ địa phương ở tầng giao diện — nếu người dùng ở Asia/Saigon nhập
+ * "6 giờ sáng" thì phải chuyển đúng sang UTC trước khi ghi file.
+ */
+export function combineDateTime(dateText: string, timeText: string): Date | null {
+  const dateMatch = /^(\d{4})-(\d{2})-(\d{2})$/.exec(dateText.trim());
+  const timeMatch = /^(\d{1,2}):(\d{2})$/.exec(timeText.trim());
+  if (!dateMatch || !timeMatch) return null;
+
+  const year = Number(dateMatch[1]);
+  const month = Number(dateMatch[2]);
+  const day = Number(dateMatch[3]);
+  const hours = Number(timeMatch[1]);
+  const minutes = Number(timeMatch[2]);
+
+  // Kiểm tra miền giá trị: `new Date` âm thầm cuộn tràn ("25:99" thành ngày
+  // hôm sau) thay vì báo lỗi, nên phải chặn ở đây.
+  if (month < 1 || month > 12 || day < 1 || day > 31) return null;
+  if (hours > 23 || minutes > 59) return null;
+
+  const date = new Date(year, month - 1, day, hours, minutes, 0, 0);
+  if (Number.isNaN(date.getTime())) return null;
+  // Ngày không tồn tại (31/02) bị cuộn sang tháng sau; bắt bằng cách so lại.
+  if (date.getMonth() !== month - 1 || date.getDate() !== day) return null;
+  return date;
+}
+
+/** `YYYY-MM-DD` theo giờ địa phương, cho input[type=date]. */
+export function toDateInput(date: Date): string {
+  const pad = (n: number): string => String(n).padStart(2, '0');
+  return `${date.getFullYear()}-${pad(date.getMonth() + 1)}-${pad(date.getDate())}`;
+}
+
+/** `HH:MM` theo giờ địa phương, cho input[type=time]. */
+export function toTimeInput(date: Date): string {
+  const pad = (n: number): string => String(n).padStart(2, '0');
+  return `${pad(date.getHours())}:${pad(date.getMinutes())}`;
+}
+
+/** Pace hợp lý cho chạy bộ: 2:30/km đến 12:00/km. */
+export function isPaceReasonable(mode: ActivityMode, secondsPerKm: number): boolean {
+  if (mode === 'bike') {
+    const kmh = 3600 / secondsPerKm;
+    return kmh >= 8 && kmh <= 60;
+  }
+  return secondsPerKm >= 150 && secondsPerKm <= 720;
+}

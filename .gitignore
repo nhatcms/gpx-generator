@@ -1,0 +1,13 @@
+node_modules/
+dist/
+.cache/
+*.local
+.DS_Store
+
+# File GPX thật chứa vị trí nhà, lịch trình di chuyển và thói quen hàng ngày.
+# Đây là dữ liệu cá nhân nhạy cảm, không commit kể cả vào repo riêng tư.
+tests/fixtures/reference/
+demo-activity.gpx
+*.gpx
+
+.scratch/

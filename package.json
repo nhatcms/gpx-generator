@@ -1,0 +1,41 @@
+{
+  "name": "gpx-activity-generator",
+  "private": true,
+  "version": "0.1.0",
+  "type": "module",
+  "scripts": {
+    "dev": "vite",
+    "build": "tsc -b && vite build",
+    "preview": "vite preview",
+    "test": "vitest run",
+    "test:watch": "vitest",
+    "typecheck": "tsc --noEmit",
+    "demo:gpx": "tsx scripts/demo-gpx.ts",
+    "smoke:services": "tsx scripts/smoke-services.ts",
+    "analyze:gpx": "tsx scripts/analyze-reference-gpx.ts",
+    "compare:stats": "tsx scripts/compare-statistics.ts",
+    "cache:clear": "rm -rf .cache && echo 'cache cleared'",
+    "check:deviation": "tsx scripts/check-road-deviation.ts"
+  },
+  "dependencies": {
+    "maplibre-gl": "^6.13.0",
+    "react": "^19.1.0",
+    "react-dom": "^19.1.0",
+    "uplot": "^1.6.32"
+  },
+  "devDependencies": {
+    "@types/geojson": "^7946.0.16",
+    "@types/node": "^22.15.0",
+    "@types/react": "^19.1.0",
+    "@types/react-dom": "^19.1.0",
+    "@vitejs/plugin-react": "^4.4.0",
+    "@xmldom/xmldom": "^0.9.12",
+    "tsx": "^4.19.0",
+    "typescript": "^5.8.0",
+    "vite": "^6.3.0",
+    "vitest": "^3.2.7"
+  },
+  "overrides": {
+    "tinypool": "^2.2.0"
+  }
+}
