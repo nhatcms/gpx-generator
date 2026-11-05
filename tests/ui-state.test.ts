@@ -687,3 +687,16 @@ describe('suggestName', () => {
     expect(suggestName(new Date(2026, 9, 11, 20, 0), 'run')).toBe('Chạy buổi tối');
   });
 });
+
+import { parsePace } from '../src/state/format';
+describe('parsePace — dấu phân cách', () => {
+  it('"8,3" là 8:30, "8,30" là 8:30, "8:3" là 8:03, "8" là 8:00', () => {
+    expect(parsePace('8,3')).toBe(510);
+    expect(parsePace('8.3')).toBe(510);
+    expect(parsePace('8,30')).toBe(510);
+    expect(parsePace('8:30')).toBe(510);
+    expect(parsePace('8:3')).toBe(483);
+    expect(parsePace('8')).toBe(480);
+    expect(parsePace('8,65')).toBeNull();
+  });
+});

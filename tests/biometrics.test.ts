@@ -150,3 +150,17 @@ describe('cadence theo kiểu di chuyển', () => {
     });
   }
 });
+
+describe('heartRateRange (chạy đôi)', () => {
+  it('chặn nhịp tim trong khoảng và giữ trung bình giữa khoảng', () => {
+    const result = generateActivity(route(5_000), params({
+      targetDistance: 4_900, targetDuration: 26 * 60,
+      biometrics: { averageHeartRate: 156, maxHeartRate: 170, heartRateRange: { min: 140, max: 170 } },
+    }), device);
+    const hr = result.activity.points.map((p) => p.heartRate!);
+    expect(Math.min(...hr)).toBeGreaterThanOrEqual(140);
+    expect(Math.max(...hr)).toBeLessThanOrEqual(170);
+    expect(mean(hr)).toBeGreaterThan(145);
+    expect(mean(hr)).toBeLessThan(165);
+  });
+});

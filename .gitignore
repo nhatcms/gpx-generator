@@ -12,3 +12,6 @@ demo-activity.gpx
 *.gpx
 
 .scratch/
+
+# Biến môi trường cục bộ (chứa khoá API)
+.env.local

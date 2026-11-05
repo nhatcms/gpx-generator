@@ -158,6 +158,11 @@ const MAX_UPLOAD_POINTS = 25_000;
 const MAX_GAP_CEILING = 8;
 
 const MAX_ITERATIONS = 8;
+/**
+ * Phần tuyến đi tối thiểu. Tuyến dài hơn quãng đường nhập thì phải cắt được
+ * sâu — ngưỡng 0,5 cũ làm 40 vòng thừa ra file dài gấp đôi mục tiêu, pace sai.
+ */
+const MIN_TRAVEL_FRACTION = 0.02;
 const DISTANCE_TOLERANCE = 0.005;
 /** Đoạn đầu/cuối buổi bỏ qua khi đo dao động pace, giây. */
 const VARIABILITY_EDGE_SECONDS = 15;
@@ -350,7 +355,13 @@ export function generateActivity(
   // nhiễu mức tăng lên tới hơn 10% — mà hình học tuyến thì cố định. Không có
   // cách nào chỉnh quãng đường bằng tốc độ.
   let speedScale = 1;
-  let travelFraction = 1;
+  // Bắt đầu từ phần tuyến ước theo quãng đường nhập: tuyến dài gấp nhiều lần
+  // (nhiều vòng thừa) thì tốc độ nền ở vòng đầu mới đúng cỡ, vòng hiệu chỉnh
+  // chỉ cần tinh chỉnh chứ không phải cắt từ 100% xuống.
+  let travelFraction =
+    pathLength > params.targetDistance * 1.25
+      ? Math.max(MIN_TRAVEL_FRACTION, params.targetDistance / pathLength)
+      : 1;
   // Cặp (travelFraction, quãng đường đo được) của vòng trước, cho phép cập
   // nhật kiểu dây cung (secant). Quan hệ giữa hai đại lượng này không tuyến
   // tính khi nhiễu không đồng đều dọc tuyến — cắt bớt phần cuối là hẻm nhiễu
@@ -613,7 +624,7 @@ export function generateActivity(
       }
     }
     previous = { fraction: travelFraction, distance: finalDistance };
-    travelFraction = Math.max(0.5, Math.min(1, nextFraction));
+    travelFraction = Math.max(MIN_TRAVEL_FRACTION, Math.min(1, nextFraction));
     // Tốc độ chỉ tác động lên phần di chuyển. Ở chế độ elapsed, quy sai lệch
     // về phần di chuyển để bước hiệu chỉnh không bị nhỏ đi theo tỉ lệ dừng.
     const movingShare =

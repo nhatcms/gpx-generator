@@ -17,7 +17,7 @@ import { isClosedLoop, pointAtDistance, repeatRoute, routeCoverage } from './cor
 import { bearing } from './core/geo';
 import { PlacePicker } from './components/PlacePicker';
 import { AdjustSuggestion } from './components/AdjustSuggestion';
-import { proposeAdjustment } from './state/auto-adjust';
+import { lapsToCover, proposeAdjustment } from './state/auto-adjust';
 import { cutWaypointsAt } from './state/waypoint-slot';
 import { useRouteExtension } from './hooks/useRouteExtension';
 import { DISTANCE_TOLERANCE } from './services/routing/auto-route';
@@ -25,6 +25,7 @@ import type { Park } from './services/places';
 import { ActivityForm } from './components/ActivityForm';
 import { PreviewCharts } from './components/PreviewCharts';
 import { ExportPanel } from './components/ExportPanel';
+import { PairRunPanel } from './components/PairRunPanel';
 import { parseGpx } from './core/gpx/parse';
 import type { ActivityParams, GeoPoint } from './core/types';
 import {
@@ -301,9 +302,18 @@ export function App(): React.JSX.Element {
 
     const target = params.targetDistance;
     const lapLength = last.distance;
-    const total = lapLength * (isClosedLoop(route) ? laps : 1);
+    const closed = isClosedLoop(route);
+    const total = lapLength * (closed ? laps : 1);
     // Đã khớp trong sai số tự vẽ thì để nguyên (kể cả tuyến nhiều vòng).
     if (Math.abs(total - target) <= target * DISTANCE_TOLERANCE) return;
+
+    // Vòng khép kín mà số km đủ một vòng: đổi **số vòng** cho vừa, không nối
+    // thêm đường — nối sẽ phá vòng (và số vòng) mà người dùng đang chạy.
+    if (closed && target >= lapLength * 0.97) {
+      const needed = lapsToCover(target, lapLength);
+      if (needed !== laps) dispatch({ type: 'setLaps', laps: needed });
+      return;
+    }
 
     if (target < lapLength) {
       pushHistory();
@@ -706,6 +716,8 @@ export function App(): React.JSX.Element {
             onGenerate={handleGenerate}
             onAutoRoute={() => void handleAutoRoute()}
           />
+
+          <PairRunPanel route={fullRoute} params={state.params} />
 
           {adjustment && (
             <AdjustSuggestion

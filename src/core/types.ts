@@ -76,6 +76,12 @@ export interface BiometricParams {
   averageHeartRate?: number;
   /** Nhịp tim tối đa, nhịp/phút. */
   maxHeartRate?: number;
+  /**
+   * Khoảng nhịp tim cho phép (chế độ chạy đôi). Có thì mức nghỉ của mô hình
+   * là `min` và mọi giá trị bị chặn trong [min, max]; trung bình vẫn lấy từ
+   * `averageHeartRate`.
+   */
+  heartRateRange?: { min: number; max: number };
   /** Cadence trung bình: bước/phút khi chạy, vòng/phút khi đạp. */
   averageCadence?: number;
 }

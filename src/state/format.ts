@@ -113,12 +113,19 @@ export function isPaceReasonable(mode: ActivityMode, secondsPerKm: number): bool
 /**
  * Đọc pace gõ tay, giây mỗi km: "8:30", "8.30" hay "8,30" (phút:giây), hoặc
  * "8" (phút tròn). Giây phải dưới 60. Sai định dạng thì `null`.
+ *
+ * Sau dấu `.` hoặc `,` chỉ có một chữ số thì đó là chục giây — "8,3" là
+ * "8,30" gõ dở (8:30), không phải 8:03. Sau dấu `:` thì vẫn là giây ("8:3").
  */
 export function parsePace(text: string): number | null {
-  const match = /^(\d{1,2})(?:[:.,](\d{1,2}))?$/.exec(text.trim());
+  const match = /^(\d{1,2})(?:([:.,])(\d{1,2}))?$/.exec(text.trim());
   if (!match) return null;
   const minutes = Number(match[1]);
-  const seconds = match[2] === undefined ? 0 : Number(match[2]);
+  let seconds = 0;
+  if (match[3] !== undefined) {
+    seconds = Number(match[3]);
+    if (match[2] !== ':' && match[3].length === 1) seconds *= 10;
+  }
   if (seconds > 59) return null;
   const total = minutes * 60 + seconds;
   return total > 0 ? total : null;

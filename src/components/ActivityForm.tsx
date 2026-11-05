@@ -1,4 +1,4 @@
-import { useMemo, useState } from 'react';
+import { useMemo, useRef, useState } from 'react';
 import {
   AdjustmentsHorizontalIcon,
   ArrowPathIcon,
@@ -74,6 +74,44 @@ interface ActivityFormProps {
   onAutoRoute: () => void;
 }
 
+/** Khoảng sinh lý chấp nhận — trùng với bộ kiểm khi khôi phục phiên. */
+type ScalarBioKey = Exclude<keyof BiometricParams, 'heartRateRange'>;
+const BIO_RANGE: Record<ScalarBioKey, [number, number]> = {
+  averageHeartRate: [30, 240],
+  maxHeartRate: [30, 240],
+  averageCadence: [10, 250],
+};
+
+/**
+ * Ô số giữ chữ đang gõ riêng: tham số chỉ nhận số trong khoảng, nên ô điều
+ * khiển thẳng bằng tham số sẽ nuốt chữ số đầu ("1" của "150") và không gõ nổi.
+ */
+function BioInput({
+  id,
+  value,
+  onCommit,
+  ...rest
+}: {
+  id: string;
+  value: number | undefined;
+  onCommit: (text: string) => void;
+} & Omit<React.ComponentProps<typeof Input>, 'value' | 'onChange'>): React.JSX.Element {
+  const [text, setText] = useState<string | null>(null);
+  return (
+    <Input
+      id={id}
+      type="number"
+      value={text ?? value ?? ''}
+      onChange={(e) => {
+        setText(e.target.value);
+        onCommit(e.target.value);
+      }}
+      onBlur={() => setText(null)}
+      {...rest}
+    />
+  );
+}
+
 const NOISE_LABELS: Record<string, string> = {
   [AUTO_NOISE_PRESET]: 'Tự động theo loại đường (khuyên dùng)',
   openSky: 'Trống trải — đồng ruộng, ven biển',
@@ -108,6 +146,10 @@ export function ActivityForm({
   const [durationText, setDurationText] = useState<string | null>(null);
   const [distanceText, setDistanceText] = useState<string | null>(null);
   const [paceText, setPaceText] = useState<string | null>(null);
+  // Nhịp độ (giây/km) người dùng vừa chủ động nhập; còn giá trị thì đổi quãng
+  // đường giữ nguyên nhịp độ này và tính lại thời gian. Gõ thời gian trực
+  // tiếp thì bỏ neo — khi đó đổi quãng đường giữ nguyên thời gian.
+  const paceAnchorRef = useRef<number | null>(null);
 
   // Sinh trắc suy từ params (phiên khôi phục có số thì ô tự bật). Hai cờ cục
   // bộ chỉ giữ ô mở khi người dùng vừa bật mà chưa gõ số nào — chưa có số
@@ -153,7 +195,10 @@ export function ActivityForm({
   const handleDuration = (value: string): void => {
     setDurationText(value);
     const seconds = parseDuration(value);
-    if (seconds !== null && seconds > 0) onChange({ targetDuration: seconds });
+    if (seconds !== null && seconds > 0) {
+      paceAnchorRef.current = null;
+      onChange({ targetDuration: seconds });
+    }
   };
 
   /**
@@ -168,12 +213,14 @@ export function ActivityForm({
       const kmh = parseSpeedKmh(value);
       if (kmh !== null) {
         setDurationText(null);
+        paceAnchorRef.current = 3600 / kmh;
         onChange({ targetDuration: Math.round((km / kmh) * 3600) });
       }
     } else {
       const secondsPerKm = parsePace(value);
       if (secondsPerKm !== null) {
         setDurationText(null);
+        paceAnchorRef.current = secondsPerKm;
         onChange({ targetDuration: Math.round(secondsPerKm * km) });
       }
     }
@@ -187,13 +234,16 @@ export function ActivityForm({
     const km = Number(value);
     if (value.trim() !== '' && Number.isFinite(km) && km > 0) {
       onDistanceInput(km * 1000);
+      // Đã nhập nhịp độ thì giữ nhịp độ, thời gian đi theo quãng đường mới.
+      const anchor = paceAnchorRef.current;
+      if (anchor !== null) onChange({ targetDuration: Math.round(anchor * km) });
     }
   };
 
   /** Đặt (số) hoặc gỡ (null) từng trường sinh trắc; hết trường thì tắt hẳn. */
-  const patchBiometrics = (patch: Partial<Record<keyof BiometricParams, number | null>>): void => {
+  const patchBiometrics = (patch: Partial<Record<ScalarBioKey, number | null>>): void => {
     const next: BiometricParams = { ...params.biometrics };
-    for (const key of Object.keys(patch) as (keyof BiometricParams)[]) {
+    for (const key of Object.keys(patch) as ScalarBioKey[]) {
       const value = patch[key];
       if (value === null || value === undefined) delete next[key];
       else next[key] = value;
@@ -201,8 +251,11 @@ export function ActivityForm({
     onChange({ biometrics: Object.keys(next).length > 0 ? next : undefined });
   };
 
-  /** Ô trống gỡ trường; số không hợp lệ thì bỏ qua, giữ giá trị cũ. */
-  const handleBiometric = (key: keyof BiometricParams, text: string): void => {
+  /**
+   * Ô trống gỡ trường; số ngoài khoảng sinh lý thì không ghi vào tham số (giữ
+   * giá trị hợp lệ gần nhất) — ô vẫn hiện chữ đang gõ nhờ `BioInput`.
+   */
+  const handleBiometric = (key: ScalarBioKey, text: string): void => {
     // Giữ ô mở khi xoá trắng để gõ số mới — không thì ô biến mất giữa chừng.
     if (key === 'averageCadence') setCadenceToggle(true);
     else setHeartRateToggle(true);
@@ -211,7 +264,8 @@ export function ActivityForm({
       return;
     }
     const value = Number(text);
-    if (Number.isFinite(value) && value > 0) patchBiometrics({ [key]: value });
+    const [min, max] = BIO_RANGE[key];
+    if (Number.isFinite(value) && value >= min && value <= max) patchBiometrics({ [key]: value });
   };
 
   const simplifyTolerance =
@@ -314,6 +368,7 @@ export function ActivityForm({
                     className="hover:bg-primary hover:text-primary-foreground h-6 gap-1 rounded-full px-2.5 text-xs shadow-none has-[>svg]:px-2"
                     onClick={() => {
                       setDurationText(null);
+                      paceAnchorRef.current = null;
                       onChange({ targetDuration: typicalDuration });
                     }}
                   >
@@ -578,27 +633,25 @@ export function ActivityForm({
                   <div className="grid grid-cols-2 gap-3">
                     <FormField label="Nhịp tim TB">
                       {(id) => (
-                        <Input
+                        <BioInput
                           id={id}
-                          type="number"
                           min="40"
                           max="220"
                           placeholder="vd. 150"
-                          value={bio?.averageHeartRate ?? ''}
-                          onChange={(e) => handleBiometric('averageHeartRate', e.target.value)}
+                          value={bio?.averageHeartRate}
+                          onCommit={(text) => handleBiometric('averageHeartRate', text)}
                         />
                       )}
                     </FormField>
                     <FormField label="Nhịp tim tối đa">
                       {(id) => (
-                        <Input
+                        <BioInput
                           id={id}
-                          type="number"
                           min="40"
                           max="230"
                           placeholder="tuỳ chọn"
-                          value={bio?.maxHeartRate ?? ''}
-                          onChange={(e) => handleBiometric('maxHeartRate', e.target.value)}
+                          value={bio?.maxHeartRate}
+                          onCommit={(text) => handleBiometric('maxHeartRate', text)}
                         />
                       )}
                     </FormField>
@@ -627,14 +680,13 @@ export function ActivityForm({
                 <>
                   <FormField label={`Cadence TB (${isCycle ? 'vòng/phút' : 'bước/phút, một chân'})`}>
                     {(id) => (
-                      <Input
+                      <BioInput
                         id={id}
-                        type="number"
                         min="30"
                         max="130"
                         placeholder="vd. 86"
-                        value={bio?.averageCadence ?? ''}
-                        onChange={(e) => handleBiometric('averageCadence', e.target.value)}
+                        value={bio?.averageCadence}
+                        onCommit={(text) => handleBiometric('averageCadence', text)}
                       />
                     )}
                   </FormField>

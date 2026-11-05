@@ -580,3 +580,15 @@ describe('generateActivity — sửa nền (kế hoạch behavior-realism, phase
     expect(Math.abs(summary.durationError)).toBeLessThan(0.01);
   });
 });
+
+describe('generateActivity — tuyến dài hơn quãng đường nhập', () => {
+  it.each([12_000, 30_000, 40_000])(
+    'tuyến %i m vẫn dừng đúng ở quãng đường nhập, pace không lệch',
+    (length) => {
+      const route = syntheticRoute(length);
+      const { summary } = generateActivity(route, baseParams(), device);
+      expect(Math.abs(summary.distanceError)).toBeLessThan(0.01);
+      expect(Math.abs(summary.durationError)).toBeLessThan(0.02);
+    },
+  );
+});

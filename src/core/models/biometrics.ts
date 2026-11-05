@@ -92,12 +92,14 @@ function heartRateSeries(
 ): number[] | undefined {
   const average = ctx.bio.averageHeartRate;
   if (average === undefined) return undefined;
-  const max = ctx.bio.maxHeartRate ?? average * 1.15;
+  const range = ctx.bio.heartRateRange;
+  const max = range?.max ?? ctx.bio.maxHeartRate ?? average * 1.15;
+  const lowest = range?.min ?? 50;
   const n = effort.length;
 
   const moving = effort.filter((_, i) => !ctx.stopped[i]);
   const meanEffort = moving.reduce((a, b) => a + b, 0) / Math.max(1, moving.length) || 1;
-  const floor = average * RECOVERY_FLOOR;
+  const floor = range ? range.min : average * RECOVERY_FLOOR;
 
   // Nhịp tim mục tiêu theo nỗ lực (tương đối), cộng trôi theo thời gian.
   const target = effort.map((e, i) => {
@@ -127,9 +129,9 @@ function heartRateSeries(
     const mean = shifted.reduce((a, b) => a + b, 0) / n;
     const delta = average - mean;
     if (Math.abs(delta) < 0.05) break;
-    shifted = shifted.map((v) => Math.max(50, Math.min(max, v + delta)));
+    shifted = shifted.map((v) => Math.max(lowest, Math.min(max, v + delta)));
   }
-  return shifted.map((v) => Math.round(v));
+  return shifted.map((v) => Math.max(lowest, Math.min(max, Math.round(v))));
 }
 
 function cadenceSeries(
