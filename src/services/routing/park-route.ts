@@ -1,7 +1,7 @@
 import type { ActivityMode, GeoPoint } from '../../core/types';
 import { createRng } from '../../core/models/random';
 import { planParkLoop, type ParkLoopStyle, type ParkOutline } from '../../core/park-loop';
-import { snapWaypointsToPath } from '../../core/route';
+import { snapWaypointsToPath, spurWaypointIndices } from '../../core/route';
 import type { CacheStore } from '../cache';
 import { routeWithCache } from './index';
 import { RoutingError, type RoutingProvider } from './types';
@@ -45,6 +45,9 @@ const ATTEMPTS: readonly { inset: number; style?: ParkLoopStyle }[] = [
   { inset: 0, style: 'perimeter' },
 ];
 
+/** Số lượt bỏ điểm trung gian dẫn vào nhánh cụt rồi tìm đường lại. */
+const MAX_SPUR_PASSES = 2;
+
 /** Số vòng tối đa — quá mức này thì công viên quá nhỏ so với quãng đường. */
 export const MAX_PARK_LAPS = 40;
 
@@ -76,12 +79,23 @@ export async function planParkRoute(
     );
     let lapDistance: number;
     let geometry: GeoPoint[];
+    let waypoints = plan.waypoints;
     try {
-      const response = await routeWithCache(
-        provider,
-        { waypoints: plan.waypoints, mode: req.mode, ...(req.signal ? { signal: req.signal } : {}) },
-        cache,
-      );
+      const find = (): ReturnType<typeof routeWithCache> =>
+        routeWithCache(
+          provider,
+          { waypoints, mode: req.mode, ...(req.signal ? { signal: req.signal } : {}) },
+          cache,
+        );
+      let response = await find();
+      // Điểm trung gian bị snap vào ngõ cụt làm vòng có nhánh nhô ra rồi quay
+      // về: bỏ các điểm đó và tìm đường lại (tối đa hai lượt).
+      for (let pass = 0; pass < MAX_SPUR_PASSES; pass += 1) {
+        const spurs = new Set(spurWaypointIndices(response.geometry, waypoints));
+        if (spurs.size === 0 || waypoints.length - spurs.size < 4) break;
+        waypoints = waypoints.filter((_, i) => !spurs.has(i));
+        response = await find();
+      }
       lapDistance = response.distance;
       geometry = response.geometry;
     } catch (err) {
@@ -121,7 +135,7 @@ export async function planParkRoute(
       );
     }
     // Điểm lùi khỏi mép có thể nằm trên bãi cỏ, mặt nước: dời về chỗ tuyến đi qua.
-    return { waypoints: snapWaypointsToPath(geometry, plan.waypoints), lapDistance, laps, warnings };
+    return { waypoints: snapWaypointsToPath(geometry, waypoints), lapDistance, laps, warnings };
   }
 
   throw new RoutingError(

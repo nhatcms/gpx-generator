@@ -163,7 +163,9 @@ const MAX_ITERATIONS = 8;
  * sâu — ngưỡng 0,5 cũ làm 40 vòng thừa ra file dài gấp đôi mục tiêu, pace sai.
  */
 const MIN_TRAVEL_FRACTION = 0.02;
-const DISTANCE_TOLERANCE = 0.005;
+const DISTANCE_TOLERANCE = 0.002;
+/** Sai lệch thời gian chấp nhận để dừng hiệu chỉnh, dạng thập phân. */
+const TIME_TOLERANCE = 0.003;
 /** Đoạn đầu/cuối buổi bỏ qua khi đo dao động pace, giây. */
 const VARIABILITY_EDGE_SECONDS = 15;
 
@@ -609,7 +611,7 @@ export function generateActivity(
 
     if (
       Math.abs(distanceError) <= DISTANCE_TOLERANCE &&
-      Math.abs(timeError) <= 0.01
+      Math.abs(timeError) <= TIME_TOLERANCE
     ) {
       break;
     }

@@ -258,7 +258,7 @@ describe('generateActivity — elevation gain không bị nhiễu đứng thổi
 });
 
 describe('generateActivity — hiệu ứng ngược dấu của nhiễu và thinning', () => {
-  it('đo quãng đường ở cả ba thời điểm, thinning giảm và nhiễu tăng', () => {
+  it('đo quãng đường ở cả ba thời điểm, nhiễu tăng và thinning không tăng', () => {
     const route = syntheticRoute();
     const { summary } = generateActivity(route, baseParams(), device);
 
@@ -273,8 +273,8 @@ describe('generateActivity — hiệu ứng ngược dấu của nhiễu và thi
 
     // Nhiễu làm tăng quãng đường đo được.
     expect(summary.distanceAfterNoise).toBeGreaterThan(summary.distanceBeforeNoise);
-    // Thinning làm giảm.
-    expect(summary.distance).toBeLessThan(summary.distanceAfterNoise);
+    // Thinning không làm tăng (đo thô từng cặp điểm: không thinning thì bằng).
+    expect(summary.distance).toBeLessThanOrEqual(summary.distanceAfterNoise);
   });
 
   it('quãng đường cuối cùng — con số Strava tính — nằm trong 1% mục tiêu', () => {

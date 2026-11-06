@@ -1,5 +1,5 @@
 import { useRef, useState } from 'react';
-import { ArrowDownTrayIcon, ArrowPathIcon, ExclamationTriangleIcon, MapIcon, UsersIcon } from '@heroicons/react/24/outline';
+import { ArrowDownTrayIcon, ArrowPathIcon, EyeIcon, ExclamationTriangleIcon, MapIcon, UsersIcon } from '@heroicons/react/24/outline';
 import type { ActivityParams, RoutePoint } from '../core/types';
 import {
   DEFAULT_PAIR_CONFIG,
@@ -63,6 +63,61 @@ function RangeInputs({
   );
 }
 
+/** Ô số cho phép xoá trắng để gõ số mới; chỉ báo lên ngoài khi là số hợp lệ. */
+function DraftNumberInput({
+  value,
+  onValid,
+  ...rest
+}: {
+  value: number;
+  onValid: (value: number) => void;
+} & Omit<React.ComponentProps<typeof Input>, 'value' | 'onChange'>): React.JSX.Element {
+  const [text, setText] = useState<string | null>(null);
+  return (
+    <Input
+      {...rest}
+      type="number"
+      value={text ?? value}
+      onChange={(e) => {
+        setText(e.target.value);
+        const v = num(e.target.value);
+        if (Number.isFinite(v)) onValid(v);
+      }}
+      onBlur={() => setText(null)}
+    />
+  );
+}
+
+/** Hình dạng tuyến vẽ nhanh bằng SVG (không cần tải bản đồ). */
+function RouteShape({ route }: { route: RoutePoint[] }): React.JSX.Element {
+  const W = 280;
+  const H = 140;
+  const pad = 8;
+  const lat0 = route.reduce((m, p) => m + p.lat, 0) / route.length;
+  const kx = Math.cos((lat0 * Math.PI) / 180);
+  const xs = route.map((p) => p.lon * kx);
+  const ys = route.map((p) => -p.lat);
+  const minX = Math.min(...xs);
+  const minY = Math.min(...ys);
+  const span = Math.max(Math.max(...xs) - minX, Math.max(...ys) - minY) || 1e-9;
+  const scale = (Math.min(W, H) - pad * 2) / span;
+  const offX = (W - (Math.max(...xs) - minX) * scale) / 2;
+  const offY = (H - (Math.max(...ys) - minY) * scale) / 2;
+  const pt = (i: number): string => `${(offX + (xs[i]! - minX) * scale).toFixed(1)},${(offY + (ys[i]! - minY) * scale).toFixed(1)}`;
+  const step = Math.max(1, Math.floor(route.length / 400));
+  const idx: number[] = [];
+  for (let i = 0; i < route.length; i += step) idx.push(i);
+  idx.push(route.length - 1);
+  const [sx, sy] = pt(0).split(',');
+  return (
+    <svg viewBox={`0 0 ${W} ${H}`} className="bg-muted/40 w-full rounded-md border" role="img" aria-label="Hình dạng tuyến">
+      <polyline points={idx.map(pt).join(' ')} fill="none" stroke="var(--color-primary, #f60)" strokeWidth="2.5"
+        strokeLinejoin="round" strokeLinecap="round" />
+      <circle cx={sx} cy={sy} r="4" fill="#16a34a" />
+    </svg>
+  );
+}
+
 function averageHeartRate(points: readonly { heartRate?: number }[]): number | null {
   const values = points.flatMap((p) => (p.heartRate === undefined ? [] : [p.heartRate]));
   return values.length > 0 ? Math.round(values.reduce((a, b) => a + b, 0) / values.length) : null;
@@ -76,6 +131,7 @@ export function PairRunPanel({ route, params }: PairRunPanelProps): React.JSX.El
   const [days, setDays] = useState<PairDayRow[]>(() => [
     { id: 1, enabled: true, startTime: params.startTime, distanceKm: params.targetDistance / 1000, route: null },
   ]);
+  const [viewing, setViewing] = useState<number | null>(null);
   const [running, setRunning] = useState<string | null>(null);
   const [error, setError] = useState<string | null>(null);
   const [results, setResults] = useState<{ day: PairDayRow; result: PairDayResult }[]>([]);
@@ -99,6 +155,10 @@ export function PairRunPanel({ route, params }: PairRunPanelProps): React.JSX.El
     if (zipUrl) URL.revokeObjectURL(zipUrl.url);
     setZipUrl(null);
     const device = getDevice(params.deviceKey);
+    // Hạt giống mới mỗi lần bấm tạo: cùng tuyến, cùng ngày vẫn ra cặp file khác.
+    // Ô hạt giống hiện đúng giá trị đã dùng để tái lập khi cần.
+    const runConfig = { ...config, seed: Math.floor(Math.random() * 2_000_000_000) };
+    setConfig(runConfig);
     const pacePerMeter = params.targetDuration / params.targetDistance;
     const done: { day: PairDayRow; result: PairDayResult }[] = [];
     try {
@@ -112,7 +172,7 @@ export function PairRunPanel({ route, params }: PairRunPanelProps): React.JSX.El
         const distance = day.distanceKm * 1000;
         const result = generatePairDay(
           dayRoute,
-          config,
+          runConfig,
           { startTime: day.startTime, targetDistance: distance, targetDuration: Math.round(distance * pacePerMeter) },
           index,
           params,
@@ -208,8 +268,8 @@ export function PairRunPanel({ route, params }: PairRunPanelProps): React.JSX.El
 
           <FormField label="Số ngày">
             {(id) => (
-              <Input id={id} type="number" min={1} max={MAX_PAIR_DAYS} value={days.length}
-                onChange={(e) => { const v = num(e.target.value); if (Number.isFinite(v)) setDays((d) => resizeDays(d, v)); }} />
+              <DraftNumberInput id={id} min={1} max={MAX_PAIR_DAYS} value={days.length}
+                onValid={(v) => setDays((d) => resizeDays(d, v))} />
             )}
           </FormField>
 
@@ -234,9 +294,9 @@ export function PairRunPanel({ route, params }: PairRunPanelProps): React.JSX.El
                   }} />
                 </div>
                 <div className="grid grid-cols-2 items-center gap-2">
-                  <Input type="number" inputMode="decimal" step={0.1} min={0.1} value={day.distanceKm}
+                  <DraftNumberInput inputMode="decimal" step={0.1} min={0.1} value={day.distanceKm}
                     aria-label={`Quãng đường ngày ${i + 1} (km)`}
-                    onChange={(e) => { const v = num(e.target.value); if (Number.isFinite(v)) patchDay(day.id, { distanceKm: v }); }} />
+                    onValid={(v) => patchDay(day.id, { distanceKm: v })} />
                   <Button type="button" variant={day.route ? 'secondary' : 'outline'} size="sm" disabled={!route}
                     onClick={() => patchDay(day.id, { route: day.route ? null : route })}
                     title="Gán tuyến đang vẽ cho ngày này; bấm lại để dùng tuyến hiện tại">
@@ -244,6 +304,18 @@ export function PairRunPanel({ route, params }: PairRunPanelProps): React.JSX.El
                     {day.route ? `Tuyến đã gán ${((day.route.at(-1)?.distance ?? 0) / 1000).toFixed(1)} km` : 'Gán tuyến hiện tại'}
                   </Button>
                 </div>
+                {(day.route ?? route) && (
+                  <div className="grid gap-2">
+                    <Button type="button" variant="ghost" size="sm" className="justify-start"
+                      onClick={() => setViewing((v) => (v === day.id ? null : day.id))}>
+                      <EyeIcon aria-hidden="true" />
+                      {viewing === day.id ? 'Ẩn tuyến' : 'Xem tuyến'}
+                      {' '}({(((day.route ?? route)!.at(-1)?.distance ?? 0) / 1000).toFixed(2)} km
+                      {day.route ? ', đã gán' : ', tuyến hiện tại'})
+                    </Button>
+                    {viewing === day.id && <RouteShape route={(day.route ?? route)!} />}
+                  </div>
+                )}
                 {!hasRoute(day) && day.enabled && <FieldHint>Vẽ tuyến trên bản đồ trước.</FieldHint>}
               </li>
             ))}

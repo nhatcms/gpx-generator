@@ -39,7 +39,9 @@ import {
   XCircleIcon,
   XMarkIcon,
 } from '@heroicons/react/24/outline';
-import { MinusIcon, PlusIcon } from '@heroicons/react/20/solid';
+import { BoltIcon, MinusIcon, PlusIcon } from '@heroicons/react/20/solid';
+import { formatTempo } from './state/format';
+import { getProfile } from './core/activities';
 import { Alert, AlertDescription, AlertTitle } from '@/components/ui/alert';
 import { Badge } from '@/components/ui/badge';
 import { Button } from '@/components/ui/button';
@@ -65,7 +67,7 @@ function isEditableTarget(target: EventTarget | null): boolean {
 /** Hạt giống ngẫu nhiên mới, khác hạt giống hiện tại. */
 function newSeed(current: number): number {
   let seed = current;
-  while (seed === current) seed = Math.floor(Math.random() * 1_000_000);
+  while (seed === current) seed = Math.floor(Math.random() * 2_000_000_000);
   return seed;
 }
 
@@ -149,7 +151,10 @@ export function App(): React.JSX.Element {
   useEffect(() => {
     if (!regenerateAfterAdjust) return;
     setRegenerateAfterAdjust(false);
-    generate();
+    // Hạt giống mới mỗi lần tạo: cùng tuyến, cùng quãng đường vẫn ra file khác.
+    const seed = newSeed(stateRef.current.params.seed);
+    dispatch({ type: 'updateParams', patch: { seed } });
+    generate({ seed });
   }, [regenerateAfterAdjust, generate]);
   const handleApplyAdjustment = useCallback(() => {
     if (!adjustment) return;
@@ -347,6 +352,19 @@ export function App(): React.JSX.Element {
     void fitRouteToDistance();
   }, [state.route, fitRouteToDistance]);
 
+  /** Bấm +/- vòng: ô km đổi theo tổng tuyến, thời gian tính lại giữ pace. */
+  const changeLaps = useCallback((next: number) => {
+    const { route: current } = stateRef.current;
+    const lap = current?.[current.length - 1]?.distance ?? 0;
+    dispatch({ type: 'setLaps', laps: next });
+    if (lap > 0) {
+      fitPendingRef.current = null;
+      fitVersionRef.current += 1;
+      clearTimeout(fitTimerRef.current);
+      dispatch({ type: 'updateParams', patch: { targetDistance: Math.round((lap * next) / 10) * 10 } });
+    }
+  }, []);
+
   /** Gõ số km: đợi gõ xong rồi cắt/nối tuyến cho khớp. */
   const handleDistanceInput = useCallback(
     (meters: number) => {
@@ -363,14 +381,13 @@ export function App(): React.JSX.Element {
   );
 
   /**
-   * Hạt giống cho lần vẽ tuyến kế tiếp. Lần đầu dùng đúng hạt giống của phiên
-   * (tái lập được); mỗi lần bấm sau đó lệch đi một bước — bấm lại là ra vòng
-   * khác (cổng khác, chiều khác), không phải đúng vòng cũ.
+   * Hạt giống cho lần vẽ tuyến kế tiếp: ngẫu nhiên mới mỗi lần, và ghi vào
+   * tham số để ô "hạt giống" luôn là hạt giống đã tạo ra tuyến đang xem.
    */
-  const drawCountRef = useRef(0);
   const nextDrawSeed = useCallback((): number => {
-    const seed = stateRef.current.params.seed + drawCountRef.current * 7919;
-    drawCountRef.current += 1;
+    // Mỗi lần vẽ một hạt giống ngẫu nhiên mới — không bao giờ lặp lại vòng cũ.
+    const seed = newSeed(stateRef.current.params.seed);
+    dispatch({ type: 'updateParams', patch: { seed } });
     return seed;
   }, []);
 
@@ -481,7 +498,11 @@ export function App(): React.JSX.Element {
     dispatch({ type: 'clearWaypoints' });
   }, [pushHistory]);
 
-  const handleGenerate = useCallback(() => generate(), [generate]);
+  const handleGenerate = useCallback(() => {
+    const seed = newSeed(stateRef.current.params.seed);
+    dispatch({ type: 'updateParams', patch: { seed } });
+    generate({ seed });
+  }, [generate]);
 
   /** "Tính lại": hạt giống mới, không thì ra đúng file vừa bị chê. */
   const handleRegenerate = useCallback(() => {
@@ -586,7 +607,7 @@ export function App(): React.JSX.Element {
                         size="icon-xs"
                         aria-label="Bớt một vòng"
                         disabled={laps <= 1}
-                        onClick={() => dispatch({ type: 'setLaps', laps: laps - 1 })}
+                        onClick={() => changeLaps(laps - 1)}
                       >
                         <MinusIcon aria-hidden="true" />
                       </Button>
@@ -599,7 +620,7 @@ export function App(): React.JSX.Element {
                         size="icon-xs"
                         aria-label="Thêm một vòng"
                         disabled={laps >= MAX_LAPS}
-                        onClick={() => dispatch({ type: 'setLaps', laps: laps + 1 })}
+                        onClick={() => changeLaps(laps + 1)}
                       >
                         <PlusIcon aria-hidden="true" />
                       </Button>
@@ -610,10 +631,22 @@ export function App(): React.JSX.Element {
                         <strong className="text-primary tabular-nums">
                           {(totalRouteDistance / 1000).toFixed(2)} km
                         </strong>
+                        {Math.abs(totalRouteDistance - state.params.targetDistance) > 10 && (
+                          <span className="text-muted-foreground">
+                            (chạy {(state.params.targetDistance / 1000).toFixed(2)} km)
+                          </span>
+                        )}
                       </>
                     )}
                   </span>
                 )}
+                <span className="text-muted-foreground flex items-center gap-1.5">
+                  <BoltIcon className="text-primary size-4" aria-hidden="true" />
+                  {getProfile(state.params.mode).family === 'cycle' ? 'Tốc độ' : 'Pace'}
+                  <strong className="text-foreground tabular-nums">
+                    {formatTempo(state.params.mode, state.params.targetDistance, state.params.targetDuration)}
+                  </strong>
+                </span>
                 <span className="ml-auto flex items-center gap-2">
                   <Badge variant="muted">{state.route.length.toLocaleString('vi-VN')} điểm</Badge>
                   {state.routeProvider && <Badge variant="outline">{state.routeProvider}</Badge>}

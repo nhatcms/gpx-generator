@@ -245,12 +245,12 @@ describe('analyzeTrack — trên file do chính ứng dụng sinh', () => {
     // Tuyến phẳng: đồi trong tuyến mẫu nằm trùng vùng cua, chạy chậm lên dốc cũng
     // làm dày điểm ở đó và che mất tác động của thinning.
     const flat = syntheticRoute().map((p) => ({ ...p, elevation: 10 }));
-    const toStats = (tolerance: number) => {
+    const toStats = (tolerance: number, seed: number) => {
       const { activity } = generateActivity(
         flat,
         // Tắt lớp quỹ đạo người: người chạy chậm lại ở cua nên chuỗi 1 Hz cũng
         // dày điểm ở cua — test này cô lập riêng tác động của thinning.
-        params({ simplifyTolerance: tolerance, deviceKey: 'garminSmartRecording', disableHumanPath: true }),
+        params({ simplifyTolerance: tolerance, deviceKey: 'garminSmartRecording', disableHumanPath: true, seed }),
         DEVICES.garminSmartRecording!,
       );
       return analyzeTrack(
@@ -264,11 +264,15 @@ describe('analyzeTrack — trên file do chính ứng dụng sinh', () => {
     };
 
     // Chuỗi 1Hz thuần không thinning cho tương quan gần 0; có thinning thì dương.
-    const thinned = toStats(1.5);
-    const full = toStats(0);
-    expect(thinned.sampling.densityCurvatureCorrelation).toBeGreaterThan(
-      full.sampling.densityCurvatureCorrelation,
-    );
+    // Trung bình qua vài hạt giống: tương quan của một chuỗi nhiễu đơn lẻ dao
+    // động quanh hiệu ứng thật của thinning, một hạt giống có thể đảo chiều.
+    const seeds = [1, 2, 3, 7, 8, 4242];
+    const mean = (tolerance: number): number =>
+      seeds.reduce(
+        (sum, seed) => sum + toStats(tolerance, seed).sampling.densityCurvatureCorrelation,
+        0,
+      ) / seeds.length;
+    expect(mean(1.5)).toBeGreaterThan(mean(0));
   });
 
   it('đo được độ lệch chuẩn tốc độ và năng lượng phổ', () => {

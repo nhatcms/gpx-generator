@@ -3,7 +3,6 @@ import type {
   ActivityParams,
   Activity,
   BiometricParams,
-  DurationBasis,
   GeoPoint,
   RoutePoint,
   StopInterval,
@@ -228,6 +227,21 @@ export function reducer(state: AppState, action: Action): AppState {
 
     case 'updateParams': {
       const params = { ...state.params, ...action.patch };
+      // Đổi quãng đường (từ bất kỳ nơi nào: ô nhập, nút dùng tuyến, cắt/nối
+      // tuyến) mà không kèm thời gian thì giữ nguyên nhịp độ: thời gian tính
+      // lại, để km, thời gian và pace luôn khớp nhau.
+      const { targetDistance, targetDuration } = action.patch;
+      if (
+        targetDistance !== undefined &&
+        targetDuration === undefined &&
+        state.params.targetDistance > 0 &&
+        targetDistance > 0
+      ) {
+        params.targetDuration = Math.max(
+          1,
+          Math.round((state.params.targetDuration * targetDistance) / state.params.targetDistance),
+        );
+      }
       // Đổi tham số làm kết quả đã sinh hết hiệu lực, nhưng giữ nguyên route.
       return { ...state, params, generated: null, summary: null, stopIntervals: [] };
     }
@@ -267,8 +281,6 @@ export const SESSION_VERSION = 1;
 
 /** Các môn mà store chấp nhận khi khôi phục phiên — mọi môn có hồ sơ. */
 export const ACTIVITY_MODES: readonly ActivityMode[] = ALL_ACTIVITY_MODES;
-
-const DURATION_BASES: readonly DurationBasis[] = ['moving', 'elapsed'];
 
 interface PersistedSession {
   version: number;
@@ -336,7 +348,8 @@ export function restoreParams(saved: unknown, fallback: ActivityParams): Activit
 
   if (isPositive(raw.targetDistance)) params.targetDistance = raw.targetDistance;
   if (isPositive(raw.targetDuration)) params.targetDuration = raw.targetDuration;
-  if (oneOf(raw.durationBasis, DURATION_BASES)) params.durationBasis = raw.durationBasis;
+  // Form không còn ô chọn: luôn là thời gian di chuyển (phiên cũ có thể lưu 'elapsed').
+  params.durationBasis = 'moving';
 
   if (
     typeof raw.noisePreset === 'string' &&

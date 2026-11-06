@@ -1,4 +1,4 @@
-import { useMemo, useRef, useState } from 'react';
+import { useMemo, useState } from 'react';
 import {
   AdjustmentsHorizontalIcon,
   ArrowPathIcon,
@@ -14,7 +14,6 @@ import type {
   ActivityParams,
   ActivityMode,
   BiometricParams,
-  DurationBasis,
   RoutePoint,
 } from '../core/types';
 import { DEVICES } from '../core/gpx/devices';
@@ -146,10 +145,6 @@ export function ActivityForm({
   const [durationText, setDurationText] = useState<string | null>(null);
   const [distanceText, setDistanceText] = useState<string | null>(null);
   const [paceText, setPaceText] = useState<string | null>(null);
-  // Nhịp độ (giây/km) người dùng vừa chủ động nhập; còn giá trị thì đổi quãng
-  // đường giữ nguyên nhịp độ này và tính lại thời gian. Gõ thời gian trực
-  // tiếp thì bỏ neo — khi đó đổi quãng đường giữ nguyên thời gian.
-  const paceAnchorRef = useRef<number | null>(null);
 
   // Sinh trắc suy từ params (phiên khôi phục có số thì ô tự bật). Hai cờ cục
   // bộ chỉ giữ ô mở khi người dùng vừa bật mà chưa gõ số nào — chưa có số
@@ -196,14 +191,13 @@ export function ActivityForm({
     setDurationText(value);
     const seconds = parseDuration(value);
     if (seconds !== null && seconds > 0) {
-      paceAnchorRef.current = null;
       onChange({ targetDuration: seconds });
     }
   };
 
   /**
    * Nhập nhịp độ (phút/km; xe đạp nhập km/h): thời gian tính lại từ nhịp độ
-   * và quãng đường. Đổi quãng đường sau đó thì thời gian giữ nguyên như cũ.
+   * và quãng đường. Đổi quãng đường sau đó thì thời gian tính lại để giữ nhịp độ.
    */
   const handlePace = (value: string): void => {
     setPaceText(value);
@@ -213,14 +207,12 @@ export function ActivityForm({
       const kmh = parseSpeedKmh(value);
       if (kmh !== null) {
         setDurationText(null);
-        paceAnchorRef.current = 3600 / kmh;
         onChange({ targetDuration: Math.round((km / kmh) * 3600) });
       }
     } else {
       const secondsPerKm = parsePace(value);
       if (secondsPerKm !== null) {
         setDurationText(null);
-        paceAnchorRef.current = secondsPerKm;
         onChange({ targetDuration: Math.round(secondsPerKm * km) });
       }
     }
@@ -233,10 +225,8 @@ export function ActivityForm({
     setDistanceText(value);
     const km = Number(value);
     if (value.trim() !== '' && Number.isFinite(km) && km > 0) {
+      // Reducer giữ nhịp độ: thời gian tự đổi theo quãng đường mới.
       onDistanceInput(km * 1000);
-      // Đã nhập nhịp độ thì giữ nhịp độ, thời gian đi theo quãng đường mới.
-      const anchor = paceAnchorRef.current;
-      if (anchor !== null) onChange({ targetDuration: Math.round(anchor * km) });
     }
   };
 
@@ -368,7 +358,6 @@ export function ActivityForm({
                     className="hover:bg-primary hover:text-primary-foreground h-6 gap-1 rounded-full px-2.5 text-xs shadow-none has-[>svg]:px-2"
                     onClick={() => {
                       setDurationText(null);
-                      paceAnchorRef.current = null;
                       onChange({ targetDuration: typicalDuration });
                     }}
                   >
@@ -416,26 +405,6 @@ export function ActivityForm({
               onBlur={() => setPaceText(null)}
               placeholder={isCycle ? '18,5' : '8:30'}
             />
-          )}
-        </FormField>
-
-        <FormField
-          label="Con số trên là"
-          hint="Strava hiển thị cả hai. Nếu bạn nhớ con số trên đồng hồ khi đang chạy, đó thường là thời gian di chuyển."
-        >
-          {(id) => (
-            <Select
-              value={params.durationBasis}
-              onValueChange={(v) => onChange({ durationBasis: v as DurationBasis })}
-            >
-              <SelectTrigger id={id}>
-                <SelectValue />
-              </SelectTrigger>
-              <SelectContent>
-                <SelectItem value="moving">Thời gian di chuyển (không tính lúc dừng)</SelectItem>
-                <SelectItem value="elapsed">Tổng thời gian (tính cả lúc dừng)</SelectItem>
-              </SelectContent>
-            </Select>
           )}
         </FormField>
 

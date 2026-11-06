@@ -9,6 +9,9 @@ import type { ActivityMode, ActivityParams, RoutePoint } from '../src/core/types
  * (kế hoạch behavior-realism, phase 3). Refactor đúng thì cùng tuyến, cùng hạt
  * giống cho ra đúng từng trackpoint như cũ.
  *
+ * Cập nhật lần cuối khi đổi phép đo quãng đường sang tổng thô từng cặp
+ * điểm cho khớp Strava (`measure.ts`).
+ *
  * Phase sau cố ý đổi hành vi (quỹ đạo người, động học) thì cập nhật bảng này
  * — đây là phép thử "không đổi khi không định đổi", không phải đặc tả.
  */
@@ -63,18 +66,18 @@ function fingerprint(mode: ActivityMode, kind: 'hill' | 'flat' | 'mixed', seed: 
 }
 
 const EXPECTED: Record<string, string> = {
-  'run/hill/1': '1822:2:e2fe11c4',
-  'run/hill/777': '1822:2:36060ea2',
-  'run/flat/1': '1824:2:1b75d68f',
-  'run/flat/777': '1816:2:532edbc9',
-  'run/mixed/1': '1816:3:d97fada1',
-  'run/mixed/777': '1812:3:6d2a6b50',
-  'bike/hill/1': '906:2:cef95715',
-  'bike/hill/777': '905:2:49a22da5',
-  'bike/flat/1': '904:2:b1adb870',
-  'bike/flat/777': '907:2:9e74e93a',
-  'bike/mixed/1': '902:3:7e401925',
-  'bike/mixed/777': '900:3:10b99e95',
+  'run/hill/1': '1822:3:30eb971a',
+  'run/hill/777': '1821:3:ce88ecae',
+  'run/flat/1': '1816:4:80d18012',
+  'run/flat/777': '1814:3:ec5b733e',
+  'run/mixed/1': '1814:5:b2730d33',
+  'run/mixed/777': '1817:4:b623d48a',
+  'bike/hill/1': '901:3:ce5e4a6',
+  'bike/hill/777': '903:3:9ac85776',
+  'bike/flat/1': '904:2:8a3fe4f7',
+  'bike/flat/777': '905:3:3243ee7b',
+  'bike/mixed/1': '903:3:c6a167e2',
+  'bike/mixed/777': '900:3:829504dd',
 };
 
 describe('dấu vân tay đầu ra chạy bộ / đạp xe', () => {

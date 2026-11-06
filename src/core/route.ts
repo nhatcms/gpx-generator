@@ -226,3 +226,49 @@ export function snapWaypointsToPath(path: readonly GeoPoint[], waypoints: readon
   if (closed) out[out.length - 1] = { ...out[0]! };
   return out;
 }
+
+/** Các độ dài (mét) kiểm tra hai bên điểm quay đầu; nhánh cụt phải khớp ở mọi mức. */
+const SPUR_PROBES_M = [10, 20, 30, 40];
+/** Hai nhánh đi và về cách nhau dưới mức này thì coi là cùng một đường, mét. */
+const SPUR_MATCH_M = 15;
+
+/**
+ * Chỉ số các waypoint trung gian nằm ở mũi một nhánh cụt: tuyến đi tới đó rồi
+ * quay về đúng đường cũ (ngõ cụt mà engine bị kéo vào vì điểm trung gian được
+ * snap vào đó). Vòng chạy có nhánh nhô ra như vậy trông không tự nhiên.
+ */
+export function spurWaypointIndices(path: readonly GeoPoint[], waypoints: readonly GeoPoint[]): number[] {
+  if (path.length < 3) return [];
+  const cumulative = [0];
+  for (let i = 1; i < path.length; i += 1) {
+    cumulative.push(cumulative[i - 1]! + haversine(path[i - 1]!, path[i]!));
+  }
+  const total = cumulative[cumulative.length - 1]!;
+  const pointAt = (s: number): GeoPoint => {
+    const i = Math.min(path.length - 2, indexAtDistance(cumulative, s));
+    const a = path[i]!;
+    const b = path[i + 1]!;
+    const span = cumulative[i + 1]! - cumulative[i]!;
+    const t = span > 0 ? Math.min(1, (s - cumulative[i]!) / span) : 0;
+    return { lat: a.lat + (b.lat - a.lat) * t, lon: a.lon + (b.lon - a.lon) * t };
+  };
+
+  const out: number[] = [];
+  for (let w = 1; w < waypoints.length - 1; w += 1) {
+    let nearest = 0;
+    let best = Number.POSITIVE_INFINITY;
+    for (let i = 0; i < path.length; i += 1) {
+      const d = haversine(waypoints[w]!, path[i]!);
+      if (d < best) {
+        best = d;
+        nearest = i;
+      }
+    }
+    const s = cumulative[nearest]!;
+    const isSpur = SPUR_PROBES_M.every(
+      (d) => s - d >= 0 && s + d <= total && haversine(pointAt(s - d), pointAt(s + d)) < SPUR_MATCH_M,
+    );
+    if (isSpur) out.push(w);
+  }
+  return out;
+}

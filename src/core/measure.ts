@@ -2,26 +2,27 @@ import type { GeoPoint, TrackPoint } from './types';
 import { haversine } from './geo';
 
 /**
- * Đo một file hoạt động theo cách các nền tảng tập luyện đo, không theo tổng
- * thô từng cặp điểm.
+ * Đo một file hoạt động theo cách Strava đo, đối chiếu với file đã tải lên:
  *
- * Đối chiếu một file đã tải lên (ghi chú trong docs/validation-report.md):
- * tổng thô 4,138km, nền tảng hiện 3,96km; đo trên vệt làm mượt 5 giây ra
- * 3,949km. Rung GPS tần số cao không được tính thành quãng đường. Hiệu chỉnh
- * theo phép đo thô thì con số người dùng nhập và con số họ thấy sau khi tải
- * lên lệch nhau vài phần trăm.
+ *  - Quãng đường: tổng thô từng cặp điểm (4.630m → Strava 4,61km; 4.718m →
+ *    4,71km). Làm mượt vị trí trước khi cộng làm hụt tới 8–15%.
+ *  - Thời gian di chuyển: giây có tốc độ thô đạt ngưỡng đứng yên.
  *
- * Đây là ước lượng khớp với dữ liệu đo được, không phải thuật toán công bố.
+ * Đây là ước lượng khớp với số liệu đo được, không phải thuật toán công bố.
  */
 
-/** Cửa sổ làm mượt vị trí khi đo quãng đường, giây. */
-export const DISTANCE_SMOOTHING_SECONDS = 5;
 /**
  * Dưới tốc độ này (đo trên vệt đã làm mượt) thì coi là đứng yên, m/s — mặc
  * định cho chạy. Môn chậm (đi bộ, leo núi) dùng ngưỡng thấp hơn trong hồ sơ
  * môn: leo dốc 0,4 m/s vẫn là đang đi, không phải đứng nghỉ.
  */
 export const MOVING_SPEED_THRESHOLD = 0.5;
+/**
+ * Strava coi là đứng yên ở tốc độ thô từng giây cao hơn ngưỡng danh nghĩa của
+ * môn: chạy bộ ~0,75 m/s so với 0,5. Hệ số chỉ hiệu chỉnh trên số liệu chạy
+ * bộ; các môn khác tỉ lệ theo, chưa có số Strava để đối chiếu.
+ */
+export const STRAVA_MOVING_FACTOR = 1.5;
 /** Hai điểm cách nhau quá lâu thì khoảng đó không tính là di chuyển, giây. */
 export const MAX_MOVING_GAP_SECONDS = 20;
 
@@ -60,24 +61,6 @@ function toSecondGrid(points: readonly TrackPoint[]): { grid: GridPoint[]; gapAt
   return { grid, gapAt };
 }
 
-/** Trung bình trượt vị trí trên lưới 1 giây, cửa sổ `window` giây (lẻ). */
-function smoothPositions(grid: readonly GridPoint[], window: number): GeoPoint[] {
-  const half = Math.floor(window / 2);
-  const n = grid.length;
-  const lat = new Array<number>(n + 1).fill(0);
-  const lon = new Array<number>(n + 1).fill(0);
-  for (let i = 0; i < n; i += 1) {
-    lat[i + 1] = lat[i]! + grid[i]!.lat;
-    lon[i + 1] = lon[i]! + grid[i]!.lon;
-  }
-  return grid.map((_, i) => {
-    const lo = Math.max(0, i - half);
-    const hi = Math.min(n - 1, i + half);
-    const count = hi - lo + 1;
-    return { lat: (lat[hi + 1]! - lat[lo]!) / count, lon: (lon[hi + 1]! - lon[lo]!) / count };
-  });
-}
-
 export interface Measured {
   /** Quãng đường, mét. */
   distance: number;
@@ -97,22 +80,28 @@ export function measureActivity(
 ): Measured {
   const { grid, gapAt } = toSecondGrid(points);
   const n = grid.length;
-  const smooth = smoothPositions(grid, DISTANCE_SMOOTHING_SECONDS);
   const cumulative = new Array<number>(n).fill(0);
   const moving = new Array<boolean>(n).fill(false);
   let distance = 0;
   let movingTime = 0;
   for (let i = 1; i < n; i += 1) {
-    const step = haversine(smooth[i - 1]!, smooth[i]!);
+    // Quãng đường cộng thô từng cặp điểm của file (vệt nội suy 1 giây không
+    // làm đổi tổng trên đoạn thẳng), vì đây là cách Strava cộng: file chạy đôi
+    // 2026-11-02_A.gpx có tổng thô 4.718m, Strava hiện 4,71km — trong khi đo
+    // trên vệt làm mượt chỉ ra 4.330m nên pace app báo (8:31) lệch pace
+    // Strava (7:43) gần 10%. Vệt làm mượt chỉ còn dùng để nhận ra đứng yên.
+    const step = haversine(grid[i - 1]!, grid[i]!);
     const dt = grid[i]!.t - grid[i - 1]!.t;
-    // Quãng đường cộng cả vệt đã làm mượt, kể cả phần rung lúc đứng yên: đối
-    // chiếu file thật, bỏ phần đó cho 3,868km còn giữ cho 3,949km — nền tảng
-    // hiện 3,96km. Thời gian di chuyển bỏ lúc đứng yên và các khoảng trống dài
+    // Thời gian di chuyển: tốc độ từng giây trên chuỗi thô phải đạt ngưỡng
+    // (`STRAVA_MOVING_FACTOR` × ngưỡng của môn). Đối chiếu hai file đã tải lên
+    // Strava (moving 36:44 và 36:22): ngưỡng 0,75 m/s cho 36:53 và 36:20 —
+    // lệch dưới 0,5%; ngưỡng 0,5 trên vệt làm mượt (cách cũ) lệch gần 2%.
+    // Bỏ lúc đứng yên và các khoảng trống dài
     // giữa hai điểm ghi (bỏ khoảng trên 20 giây cho 44:09, nền tảng hiện 44:36;
     // không bỏ thì 50:18).
     distance += step;
     const isMoving =
-      dt > 0 && step / dt >= movingThreshold && gapAt[i - 1]! <= MAX_MOVING_GAP_SECONDS;
+      dt > 0 && step / dt >= movingThreshold * STRAVA_MOVING_FACTOR && gapAt[i - 1]! <= MAX_MOVING_GAP_SECONDS;
     if (isMoving) movingTime += dt;
     cumulative[i] = distance;
     moving[i] = isMoving;
